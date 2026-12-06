@@ -648,7 +648,7 @@ function LookPicker({ styleId, view3d, onStyle, onView }: { styleId: string; vie
         <div className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))" }}>
           <button type="button" aria-pressed={view3d === "above"} className={card(view3d === "above")} onClick={() => onView("above")}>
             <span className="text-[13px] font-semibold">3D <span className="text-muted font-normal">· default</span></span>
-            <span className="text-[12px] text-muted leading-snug">2D plan and a photoreal 3D straight from above, with room labels and sizes, ready for the brochure.</span>
+            <span className="text-[12px] text-muted leading-snug">A flat 2D plan and a photoreal 3D dollhouse seen from the front, with room names and sizes, ready for the brochure.</span>
           </button>
           <button type="button" aria-pressed={view3d === "angles"} className={card(view3d === "angles")} onClick={() => onView("angles")}>
             <span className="text-[13px] font-semibold">{SHOWCASE} <span className="text-muted font-normal">· +{usd(4 * COST_IMG)}</span></span>
