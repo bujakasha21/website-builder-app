@@ -18,7 +18,7 @@ function scaled(src: HTMLCanvasElement, max: number) {
   return c;
 }
 
-async function rasterPdf(data: ArrayBuffer): Promise<{ canvas: HTMLCanvasElement; texts: TextItem[] }> {
+export async function rasterPdf(data: ArrayBuffer): Promise<{ canvas: HTMLCanvasElement; texts: TextItem[] }> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
   const doc = await pdfjs.getDocument({ data }).promise;
@@ -48,7 +48,41 @@ async function rasterPdf(data: ArrayBuffer): Promise<{ canvas: HTMLCanvasElement
   return { canvas, texts };
 }
 
-async function rasterImage(file: Blob): Promise<HTMLCanvasElement> {
+const isSvg = async (file: Blob) => file.type === "image/svg+xml" || (!file.type && /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE[^>]*>\s*)?<svg[\s>]/i.test(await file.slice(0, 2048).text()));
+
+/**
+ * An SVG (a plan exported from CAD) drawn as pixels with its long side at `max`: the browser decodes it only
+ * through an <img>, and without explicit width/height many exports come out at 300×150, so the size is set first.
+ */
+async function rasterSvg(file: Blob, max = 3000): Promise<HTMLCanvasElement> {
+  const doc = new DOMParser().parseFromString(await file.text(), "image/svg+xml");
+  const svg = doc.documentElement;
+  if (svg.nodeName !== "svg" || doc.querySelector("parsererror")) throw new Error("The SVG could not be read.");
+  const vb = (svg.getAttribute("viewBox") ?? "").split(/[\s,]+/).map(Number);
+  const num = (v: string | null) => (v && !v.trim().endsWith("%") ? parseFloat(v) : NaN);
+  let w = vb.length === 4 && vb[2] > 0 ? vb[2] : num(svg.getAttribute("width"));
+  let h = vb.length === 4 && vb[3] > 0 ? vb[3] : num(svg.getAttribute("height"));
+  if (!(w > 0 && h > 0)) { w = 1600; h = 1200; }
+  if (!svg.getAttribute("viewBox")) svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const k = max / Math.max(w, h);
+  const W = Math.round(w * k), H = Math.round(h * k);
+  svg.setAttribute("width", String(W)); svg.setAttribute("height", String(H));
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml" }));
+  try {
+    const img = await new Promise<HTMLImageElement>((ok, fail) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => fail(new Error("The SVG could not be drawn.")); i.src = url; });
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(img, 0, 0, W, H);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/** PNG, JPG, WebP or SVG → canvas on white */
+export async function rasterImage(file: Blob): Promise<HTMLCanvasElement> {
+  if (await isSvg(file)) return rasterSvg(file);
   const bmp = await createImageBitmap(file);
   const c = document.createElement("canvas");
   c.width = bmp.width;
