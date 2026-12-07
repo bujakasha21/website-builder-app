@@ -10,6 +10,7 @@ import type { WalkPlanStop } from "@/app/api/plan-walk/route";
 import WalkView from "@/components/plan/WalkView";
 import CleanPlan from "@/components/plan/CleanPlan";
 import type { CleanPlan as Vector } from "@/lib/floorplan/vector";
+import { applyTo, latest, newSessionId } from "@/lib/floorplan/latest";
 
 /**
  * Floor plan → 2D / 3D renders in three steps: upload, cut out the plan (optional), result. Gemini redraws the plan as
@@ -32,7 +33,7 @@ type View3d = "above" | "angles";
  * pipeline threw), "image" (not a PDF). Sessions saved before the clean plan existed have neither field.
  */
 type Clean = "made" | "not-cad" | "failed" | "image";
-type Session = { name: string; page: string; crop: Crop | null; cropDone?: boolean; ratio: number; slots: Partial<Record<Key, Slot>>; style?: string; styleId?: string; view3d?: View3d; angles?: Partial<Record<Kind, Shot[]>>; walk?: Partial<Record<Kind, WalkStop[]>>; spent?: number; vector?: Vector; clean?: Clean };
+type Session = { name: string; page: string; crop: Crop | null; cropDone?: boolean; ratio: number; slots: Partial<Record<Key, Slot>>; style?: string; styleId?: string; view3d?: View3d; angles?: Partial<Record<Kind, Shot[]>>; walk?: Partial<Record<Kind, WalkStop[]>>; spent?: number; vector?: Vector; clean?: Clean; id?: string };
 
 const STORE = "ai-plan-render-v1";
 const KEYS: Key[] = ["2d-furn", "2d-empty", "3d-furn", "3d-empty"];
@@ -324,6 +325,7 @@ export default function AiPlanStudio() {
   const [line, setLine] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const live = useRef<Session | null>(null);
+  const uploads = useRef(latest());
 
   useEffect(() => {
     loadSession().then((x) => {
@@ -331,15 +333,20 @@ export default function AiPlanStudio() {
       // photos still being made when the page was closed: they stop, each can be made again
       if (x?.walk) for (const kd of ["furn", "empty"] as Kind[]) x.walk[kd] = x.walk[kd]?.map((st) => (st.busy ? { ...st, busy: false, error: st.img ? undefined : "Stopped when the page was closed. Make it again." } : st));
       if (x?.angles) for (const kd of ["furn", "empty"] as Kind[]) x.angles[kd] = x.angles[kd]?.map((sh) => (sh.busy ? { ...sh, busy: false, error: sh.img ? undefined : "Stopped when the page was closed. Make it again." } : sh));
+      if (x && !x.id) x.id = newSessionId(); // sessions saved before ids: tagged now, kept on the next save
       live.current = x ?? null; setS(x ?? null); setReady(true);
     });
     fetch("/api/plan-render").then((r) => r.json()).then((j: { available?: boolean }) => setAvailable(!!j.available)).catch(() => setAvailable(false));
   }, []);
 
-  /** every change goes through here so parallel renders never overwrite each other */
+  /**
+   * every change goes through here so parallel renders never overwrite each other. Each render binds it to the plan
+   * shown then (`s.id`), so a render started for one plan never writes into a plan uploaded after it.
+   */
+  const sid = s?.id;
   const patch = (fn: (x: Session) => Session) => {
-    if (!live.current) return;
-    live.current = fn(live.current); setS(live.current); saveSession(live.current);
+    const nx = applyTo(live.current, sid, fn); if (!nx) return;
+    live.current = nx; setS(nx); saveSession(nx);
   };
   const upd = (k: Key, fn: (sl: Slot) => Slot) => patch((x) => ({ ...x, slots: { ...x.slots, [k]: fn(x.slots[k] ?? {}) } }));
   const spend = (v: number) => patch((x) => ({ ...x, spent: (x.spent ?? 0) + v }));
@@ -352,25 +359,29 @@ export default function AiPlanStudio() {
 
   async function onFile(f: File | undefined) {
     if (!f) return;
+    // a newer upload always wins: an older one still running drops its result and its progress text
+    const ticket = uploads.current.take(), mine = () => uploads.current.isLatest(ticket);
     setLoading("Reading the plan …");
     try {
       const isPdf = f.type === "application/pdf" || /\.pdf$/i.test(f.name);
       const canvas = isPdf ? (await rasterPdf(await f.arrayBuffer())).canvas : await rasterImage(f);
-      const next: Session = { name: f.name.replace(/\.(pdf|png|jpe?g|webp|svg)$/i, ""), page: canvas.toDataURL("image/jpeg", 0.92), crop: null, cropDone: false, ratio: canvas.width / canvas.height, slots: {}, spent: live.current?.spent ?? 0, clean: "image" };
+      if (!mine()) return;
+      const next: Session = { id: newSessionId(), name: f.name.replace(/\.(pdf|png|jpe?g|webp|svg)$/i, ""), page: canvas.toDataURL("image/jpeg", 0.92), crop: null, cropDone: false, ratio: canvas.width / canvas.height, slots: {}, spent: live.current?.spent ?? 0, clean: "image" };
       if (isPdf) {
         // the clean plan never blocks the upload: without it the page is used as before
         try {
-          const vector = await vectorPlan(f, (t) => setLoading(`${t} …`));
+          const vector = await vectorPlan(f, (t) => { if (mine()) setLoading(`${t} …`); });
+          if (!mine()) return;
           if (vector) {
             const [x, y, w, h] = vector.crop, W = canvas.width, H = canvas.height;
             next.vector = vector; next.clean = "made";
             next.crop = { x: Math.round(x * W), y: Math.round(y * H), w: Math.round(w * W), h: Math.round(h * H) };
           } else next.clean = "not-cad";
-        } catch (e) { console.warn("Clean plan failed", e); next.clean = "failed"; }
+        } catch (e) { if (!mine()) return; console.warn("Clean plan failed", e); next.clean = "failed"; }
       }
       live.current = next; setS(next); saveSession(next);
-    } catch (e) { flash((e as Error).message); }
-    setLoading("");
+    } catch (e) { if (mine()) flash((e as Error).message); }
+    finally { if (mine()) setLoading(""); }
   }
 
   async function findRooms(k: "2d-furn" | "2d-empty"): Promise<PlanRoom[] | undefined> {
@@ -634,7 +645,7 @@ export default function AiPlanStudio() {
   // the 4 angles are made the first time they are opened, once the 2D and its rooms (for the sizes) are there
   const kind: Kind = furn ? "furn" : "empty";
   useEffect(() => {
-    if (view !== "ang" || !s?.cropDone || s.angles?.[kind]) return;
+    if (view !== "ang" || loading || !s?.cropDone || s.angles?.[kind]) return;
     const base = s.slots[`2d-${kind}`], furnSlot = s.slots["2d-furn"];
     if (!base?.img || base.busy || furnSlot?.busy || furnSlot?.roomsBusy) return;
     if (furnSlot?.img && !furnSlot.rooms && !furnSlot.roomsError) return;
@@ -643,7 +654,7 @@ export default function AiPlanStudio() {
 
   // 3D is made the first time it is opened, from the matching 2D
   useEffect(() => {
-    if (view !== "3d" || !s?.cropDone) return;
+    if (view !== "3d" || loading || !s?.cropDone) return;
     const k = cur as "3d-furn" | "3d-empty", sl = s.slots[k];
     if (s.slots[SOURCE[k]]?.img && !sl?.img && !sl?.busy && !sl?.error) render3d(k);
   });
@@ -674,9 +685,9 @@ export default function AiPlanStudio() {
             </div>
             <div className="flex gap-2 flex-wrap items-center">
               {loading ? <span className="text-[13px] text-muted">{loading}</span> : null}
-              <UploadNew onFile={onFile} small />
-              <button className="btn" disabled={available === false} onClick={() => { patch((x) => ({ ...x, crop: null })); startRenders(); }}>Skip – use whole sheet</button>
-              <button className="btn btn-primary" disabled={!s.crop || available === false} onClick={startRenders}>Use this part</button>
+              <UploadNew onFile={onFile} small disabled={!!loading} />
+              <button className="btn" disabled={available === false || !!loading} onClick={() => { patch((x) => ({ ...x, crop: null })); startRenders(); }}>Skip – use whole sheet</button>
+              <button className="btn btn-primary" disabled={!s.crop || available === false || !!loading} onClick={startRenders}>Use this part</button>
               <span className="text-[12px] text-muted">2D furnished + empty{s.view3d === "angles" ? ` + ${SHOWCASE}` : ""} · {usd((s.view3d === "angles" ? 6 : 2) * COST_IMG)}</span>
             </div>
           </div>
@@ -693,7 +704,8 @@ export default function AiPlanStudio() {
           </div>
         </section>
       ) : (
-        <div className="grid gap-4">
+        // while another plan is read in, this plan's actions wait: nothing new starts for a plan about to be replaced
+        <fieldset disabled={!!loading} className="grid gap-4 min-w-0 m-0 p-0 border-0">
           <div className="panel p-3 flex flex-wrap gap-x-6 gap-y-3 items-start">
             <div className="w-[132px] shrink-0"><BeforeThumb page={s.page} crop={s.crop} name={s.name} /></div>
             <div className="grid gap-2 content-start min-w-[200px]">
@@ -739,7 +751,7 @@ export default function AiPlanStudio() {
               {line ? <p className="text-[13px] text-err">{line}</p> : null}
               {loading ? <p className="text-[13px] text-muted">{loading}</p> : null}
             </div>
-            <UploadNew onFile={onFile} disabled={anyBusy} />
+            <UploadNew onFile={onFile} disabled={anyBusy || !!loading} />
           </div>
 
           <section className="panel p-0 overflow-hidden min-w-0">
@@ -829,7 +841,7 @@ export default function AiPlanStudio() {
             </div>
             </>)}
           </section>
-        </div>
+        </fieldset>
       )}
     </HomeShell>
   );
@@ -1060,9 +1072,9 @@ function Seg<T extends string>({ value, set, opts }: { value: T; set: (v: T) => 
 function Drop({ onFile, busy }: { onFile: (f: File | undefined) => void; busy: string }) {
   const [over, setOver] = useState(false);
   return (
-    <label onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); onFile(e.dataTransfer.files[0]); }}
-      className="panel grid place-items-center text-center p-16 cursor-pointer" style={{ borderStyle: "dashed", background: over ? "var(--sunken)" : undefined }}>
-      <input type="file" accept="application/pdf,image/*,.svg" hidden onChange={(e) => onFile(e.target.files?.[0])} />
+    <label aria-busy={!!busy} onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={(e) => { e.preventDefault(); setOver(false); if (!busy) onFile(e.dataTransfer.files[0]); }}
+      className={`panel grid place-items-center text-center p-16 ${busy ? "cursor-progress" : "cursor-pointer"}`} style={{ borderStyle: "dashed", background: over ? "var(--sunken)" : undefined }}>
+      <input type="file" accept="application/pdf,image/*,.svg" hidden disabled={!!busy} onChange={(e) => onFile(e.target.files?.[0])} />
       <div className="text-[18px] font-semibold">{busy || "Drop the floor plan here"}</div>
       <div className="text-muted text-[14px] mt-2">or click to choose · PDF, PNG, JPG or SVG</div>
     </label>
