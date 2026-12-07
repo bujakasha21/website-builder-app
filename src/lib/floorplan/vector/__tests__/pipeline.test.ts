@@ -6,6 +6,7 @@ import { areaCheck, cleanPlanFromPdf } from "../index";
 import type { CanvasFactory, Path2DCtor, Region, RoomMap } from "../rooms";
 import type { Stamp } from "../stamps";
 import { drawSvg } from "../svg";
+import { pdfOf } from "./pdfOf";
 
 let napi: typeof import("@napi-rs/canvas") | null = null;
 try {
@@ -18,26 +19,6 @@ const P = (): Path2DCtor => napi!.Path2D as unknown as Path2DCtor;
 const deps = (onStep?: (t: string) => void) => ({ pdfjs: pdfjs as unknown as typeof import("pdfjs-dist"), canvas: cv, Path2D: P(), onStep });
 
 const GROUPS = ["Hintergrund", "Boeden", "Balkone", "Treppe", "Moebel", "Einbauten-Sanitaer-Kueche", "Fenster-Tueren", "Waende", "Raeume-Text", "Legende"];
-
-/** A one-page PDF (595 × 842 pt) whose content stream is `content`, with a correct xref table. */
-function pdfOf(content: string): Uint8Array {
-  const objs = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << >> >>",
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-  ];
-  let out = "%PDF-1.4\n";
-  const offs: number[] = [];
-  objs.forEach((o, i) => {
-    offs.push(out.length);
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
-  });
-  const xref = out.length;
-  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
-  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return new TextEncoder().encode(out);
-}
 
 describe("drawSvg", () => {
   const region: Region = { id: 3, m2: 10, box: [10, 10, 60, 60], c: [35, 35], poly: [[10, 10], [60, 10], [60, 60], [10, 60]] };

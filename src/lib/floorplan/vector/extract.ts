@@ -1,3 +1,4 @@
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { Pt, VectorPage, VPath, VText } from "./types";
 
 type Pdfjs = typeof import("pdfjs-dist");
@@ -17,10 +18,21 @@ const apply = (m: Matrix, x: number, y: number): Pt => [m[0] * x + m[2] * y + m[
 const colour = (c: unknown): string | null => (typeof c === "string" ? c : null);
 const f2 = (p: Pt) => `${p[0].toFixed(2)} ${p[1].toFixed(2)}`;
 
-/** Reads page 1 of a vector PDF: every drawn path and text, with its optional-content layer, in page points (y down). */
+/**
+ * Reads page 1 of a vector PDF: every drawn path and text, with its optional-content layer, in page points (y down).
+ * Form XObjects are drawn with their /Matrix (their /BBox clip is ignored, as clips are everywhere). The pdf.js
+ * document is destroyed when done.
+ */
 export async function extractPage(data: Uint8Array, pdfjs: Pdfjs): Promise<VectorPage> {
-  const O = pdfjs.OPS;
-  const doc = await pdfjs.getDocument({ data }).promise;
+  const task = pdfjs.getDocument({ data });
+  try {
+    return await read(await task.promise, pdfjs.OPS);
+  } finally {
+    await task.destroy();
+  }
+}
+
+async function read(doc: PDFDocumentProxy, O: Pdfjs["OPS"]): Promise<VectorPage> {
   const config = await doc.getOptionalContentConfig();
   const names: Record<string, string> = {};
   for (const [id, group] of config as Iterable<[string, { name: string }]>) names[id] = group.name;
@@ -43,6 +55,12 @@ export async function extractPage(data: Uint8Array, pdfjs: Pdfjs): Promise<Vecto
     switch (fn) {
       case O.save: stack.push({ ...st }); break;
       case O.restore: st = stack.pop() ?? st; break;
+      // a form XObject: its own state, its matrix on top of the CTM (pdf.js passes [matrix | null, bbox])
+      case O.paintFormXObjectBegin:
+        stack.push({ ...st });
+        if (Array.isArray(a?.[0]) || ArrayBuffer.isView(a?.[0])) st.ctm = mul(st.ctm, Array.from(a[0] as ArrayLike<number>));
+        break;
+      case O.paintFormXObjectEnd: st = stack.pop() ?? st; break;
       case O.transform: st.ctm = mul(st.ctm, a); break;
       case O.setLineWidth: st.lw = a[0]; break;
       case O.setStrokeRGBColor: st.sc = colour(a[0]); break;
