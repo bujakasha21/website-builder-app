@@ -71,6 +71,16 @@ describe.skipIf(!napi)("findRooms", () => {
     for (const g of m.regions) expect(g.id).toBe(m.regions.indexOf(g));
   });
 
+  it("marks the wall cut, but not the door leaf and arc strokes", () => {
+    const m = findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
+    const o = 50;
+    expect(m.cut).toHaveLength(510 * 260);
+    expect(m.cut![(o + 100) * 510 + o + 405]).toBe(1); // inside the outer wall (x 400-410)
+    expect(m.cut![(o + 20) * 510 + o + 205]).toBe(1); // inside the party wall piece (x 200-210)
+    expect(m.cut![(o + 50) * 510 + o + 175]).toBe(0); // on the door leaf stroke (y = 50, x 155-200)
+    expect(m.cut![(o + 75) * 510 + o + 205]).toBe(0); // in the door opening
+  });
+
   it("joins the pocket cut off by a door leaf to a room", () => {
     const m = findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
     const rs = rooms(m);

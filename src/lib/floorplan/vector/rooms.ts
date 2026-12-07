@@ -13,7 +13,11 @@ export type Path2DCtor = new (d: string) => Path2D;
 export type Region = { id: number; m2: number; box: [number, number, number, number]; c: Pt; poly: Pt[] };
 
 /** `lab[y * W + x]` = region id (= index in `regions`), or -1 on walls, lines and closed openings no room grew into. */
-export type RoomMap = { W: number; H: number; lab: Int32Array; regions: Region[]; inside(id: number): boolean };
+export type RoomMap = {
+  W: number; H: number; lab: Int32Array; regions: Region[]; inside(id: number): boolean;
+  /** `cut[y * W + x]` = 1 where a wall-cut polygon is filled (solid wall), 0 elsewhere, door strokes included. Set by `findRooms`. */
+  cut?: Uint8Array;
+};
 
 /** Door openings narrower than about this are closed to tell rooms apart (metres). */
 const CLOSE_RADIUS_M = 0.46;
@@ -24,20 +28,23 @@ const POCKET_PROBE = 5;
 /** Douglas–Peucker tolerance for the outlines (px). */
 const OUTLINE_TOL = 1.2;
 
-/** Walls (filled cuts) and their lines (windows, sills, door leaves, arcs; 2 px) as a 1/0 raster. */
-function rasterWalls(r: Roles, W: number, H: number, cv: CanvasFactory, P: Path2DCtor): Uint8Array {
+/** Walls (filled cuts) and their lines (windows, sills, door leaves, arcs; 2 px) as a 1/0 raster, plus the filled cuts alone. */
+function rasterWalls(r: Roles, W: number, H: number, cv: CanvasFactory, P: Path2DCtor): { wall: Uint8Array; cut: Uint8Array } {
   const ctx = cv(W, H).getContext("2d");
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = "#000000";
   ctx.strokeStyle = "#000000";
   for (const p of r.cut) ctx.fill(new P(p.d), p.eo ? "evenodd" : "nonzero");
+  const cutPx = ctx.getImageData(0, 0, W, H).data;
+  const cut = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) cut[i] = cutPx[i * 4] < 128 ? 1 : 0;
   ctx.lineWidth = 2;
   for (const p of r.openings) ctx.stroke(new P(p.d));
   const px = ctx.getImageData(0, 0, W, H).data;
   const wall = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) wall[i] = px[i * 4] < 128 ? 1 : 0;
-  return wall;
+  return { wall, cut };
 }
 
 /** Dilation with a (2r+1)² box, rows then columns, via prefix sums. */
@@ -247,7 +254,7 @@ export function findRooms(r: Roles, W: number, H: number, mPerPt: number, cv: Ca
   W = Math.ceil(W);
   H = Math.ceil(H);
   const m2PerPx = mPerPt * mPerPt;
-  const wall = rasterWalls(r, W, H, cv, P);
+  const { wall, cut } = rasterWalls(r, W, H, cv, P);
   const closed = closeOpenings(wall, W, H, Math.round(CLOSE_RADIUS_M / mPerPt));
 
   const lab = new Int32Array(W * H).fill(-1);
@@ -275,7 +282,7 @@ export function findRooms(r: Roles, W: number, H: number, mPerPt: number, cv: Ca
   const outside = kept.map((k) => border[k]);
   const inside = (id: number) => id >= 0 && id < regions.length && !outside[id] && regions[id].m2 > ROOM_MIN_M2;
   for (const g of regions) if (inside(g.id)) g.poly = traceRegion(lab, W, H, g.id, g.box);
-  return { W, H, lab, regions, inside };
+  return { W, H, lab, regions, inside, cut };
 }
 
 /** Head-layer paths (where the architect drew the stairs) with every point on a wall or in the building and one in a room. */

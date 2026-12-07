@@ -94,9 +94,13 @@ describe("flatsOf access rule", () => {
   const mPerPt = M_PER_PT_50;
   type R = { box: Box; m2: number };
   /** Rooms in a solid wall field (-1); a door `[x0,y0,x1,y1,room]` grows `room` into the wall between two rooms. */
-  function walled(rooms: R[], doors: [number, number, number, number, number][] = []): RoomMap {
-    const W = 600, H = 500;
+  function walled(
+    rooms: R[], doors: [number, number, number, number, number][] = [], strokes: Box[] = [],
+  ): RoomMap {
+    const W = 700, H = 500;
     const lab = new Int32Array(W * H).fill(-1);
+    const cut = new Uint8Array(W * H).fill(1); // solid wall everywhere ...
+    for (const [x0, y0, x1, y1] of strokes) for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) cut[y * W + x] = 0; // ... but door strokes
     const regions: Region[] = [{ id: 0, m2: 0, box: [0, 0, W - 1, H - 1], c: [0, 0], poly: [] }];
     rooms.forEach(({ box: [x0, y0, x1, y1], m2 }, k) => {
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) lab[y * W + x] = k + 1;
@@ -107,7 +111,7 @@ describe("flatsOf access rule", () => {
       const r = regions[room];
       r.box = [Math.min(r.box[0], x0), Math.min(r.box[1], y0), Math.max(r.box[2], x1), Math.max(r.box[3], y1)];
     }
-    return { W, H, lab, regions, inside: (id) => id >= 1 && id < regions.length };
+    return { W, H, lab, regions, inside: (id) => id >= 1 && id < regions.length, cut };
   }
   const A: R = { box: [10, 10, 100, 210], m2: 15 };
   const B: R = { box: [211, 10, 300, 210], m2: 15 }; // 10 px (0.18 m) walls
@@ -128,6 +132,34 @@ describe("flatsOf access rule", () => {
     const U2: R = { box: [211, 10, 300, 210], m2: 8 };
     const r = flatsOf([stamp("Zimmer", "21.1", 15, 1)], walled([A, U, U2], [[201, 100, 210, 140, 2], [101, 100, 110, 140, 1]]), [], mPerPt);
     expect([r.regionFlat[2], r.regionFlat[3]]).toEqual(["21", "21"]);
+  });
+  it("finds a door drawn as strokes at 1:100 (3 px strokes across the wall, no gap-length cut)", () => {
+    const m = 2 * M_PER_PT_50; // 0.0353 m per pt
+    const a: R = { box: [5, 5, 50, 105], m2: 4 }, u: R = { box: [56, 5, 100, 105], m2: 3 }, b: R = { box: [106, 5, 150, 105], m2: 4 };
+    // door only into B: a 5 px wall, 20 px (0.7 m) of strokes without cut pixels
+    const r = flatsOf(st, walled([a, u, b], [], [[101, 50, 105, 70]]), [], m);
+    expect(r.regionFlat[2]).toBe("22");
+    expect(Math.round(0.64 / m)).toBe(18);
+  });
+  it("is independent of the order of the rooms: A | hall X | Entrée Y | B with doors between them", () => {
+    const col = (x: number): R => ({ box: [x, 10, x + 90, 210], m2: 10 });
+    const rooms = [col(10), col(111), col(212), col(313)];
+    const doors = (ids: [number, number, number]): [number, number, number, number, number][] => [
+      [101, 100, 110, 140, ids[0]], [202, 100, 211, 140, ids[1]], [303, 100, 312, 140, ids[2]],
+    ];
+    // hall = lower id (2), Entrée = 3
+    const r1 = flatsOf([stamp("Zimmer", "21.1", 10, 1), stamp("Zimmer", "22.1", 10, 4)], walled(rooms, doors([2, 2, 3])), [], mPerPt);
+    expect([r1.regionFlat[2], r1.regionFlat[3]]).toEqual(["shared", "shared"]);
+    // mirror: B on the left, so the Entrée has the lower id (2) and the hall 3
+    const r2 = flatsOf([stamp("Zimmer", "22.1", 10, 1), stamp("Zimmer", "21.1", 10, 4)], walled(rooms, doors([2, 3, 3])), [], mPerPt);
+    expect([r2.regionFlat[2], r2.regionFlat[3]]).toEqual(["shared", "shared"]);
+  });
+  it("joins a chain of two undecided rooms that both only reach flat A", () => {
+    const col = (x: number): R => ({ box: [x, 10, x + 90, 210], m2: 10 });
+    const r = flatsOf([stamp("Zimmer", "21.1", 10, 1)], walled([col(10), col(111), col(212)], [[101, 100, 110, 140, 2], [202, 100, 211, 140, 3]]), [], mPerPt);
+    expect([r.regionFlat[2], r.regionFlat[3]]).toEqual(["21", "21"]);
+    const mirror = flatsOf([stamp("Zimmer", "21.1", 10, 3)], walled([col(10), col(111), col(212)], [[101, 100, 110, 140, 1], [202, 100, 211, 140, 2]]), [], mPerPt);
+    expect([mirror.regionFlat[1], mirror.regionFlat[2]]).toEqual(["21", "21"]);
   });
   it("without doors, a dominant wall to A and a 1.2 m wall to B is shared", () => {
     const B2: R = { box: [211, 150, 300, 350], m2: 15 }; // overlaps U along 61 px = 1.1 m
