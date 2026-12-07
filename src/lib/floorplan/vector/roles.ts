@@ -41,7 +41,25 @@ const mid = (p: VPath): Pt => {
   return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
 };
 
-const YELLOW = "#e6b708";
+/**
+ * Demolition yellow (Archicad's #e6b708 and its kin): hue 40–65°, saturated, bright (HSV). Orange, red and dark
+ * olive are not. Applies to "#rrggbb" colours only.
+ */
+const YELLOW_HUE: [number, number] = [40, 65];
+const YELLOW_MIN_SAT = 0.6;
+const YELLOW_MIN_VALUE = 0.6;
+export function isYellow(c: string | null): boolean {
+  const m = c ? /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c) : null;
+  if (!m) return false;
+  const [r, g, b] = m.slice(1).map((h) => parseInt(h, 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  if (max < YELLOW_MIN_VALUE || (max - min) / max < YELLOW_MIN_SAT || (max !== r && max !== g)) return false;
+  // hue of a colour whose largest channel is red or green (yellow lies between them)
+  const hue = max === r ? 60 * ((g - b) / (max - min)) : 60 * (2 + (b - r) / (max - min));
+  return hue >= YELLOW_HUE[0] && hue <= YELLOW_HUE[1];
+}
+const yellow = (p: VPath) => isYellow(p.stroke) || isYellow(p.fill);
+
 const RENOVATION = ["#fed4d8", "#ff8484"];
 const WHITE = "#ffffff";
 
@@ -52,6 +70,7 @@ export function sortRoles(page: VectorPage): Roles {
   // Without any layers every path is a wall candidate (and the rest become fittings).
   const isWallLayer = (p: VPath) => (named ? roleOf(p) === "wall" : true);
 
+  // demolition (yellow) polygons still own their hatch, so it is dropped with them; yellow hatch makes no cut
   const wallPaths = page.paths.filter(isWallLayer);
   const polys = wallPaths
     .filter((p) => p.fill && p.fill !== "pattern" && p.pts.length >= 3)
@@ -65,12 +84,12 @@ export function sortRoles(page: VectorPage): Roles {
       if (m[0] < b[0] || m[0] > b[2] || m[1] < b[1] || m[1] > b[3]) continue;
       if (inPoly(m, q.p.pts)) {
         hatch.add(l);
-        q.hatch++;
+        if (!yellow(l)) q.hatch++;
         break;
       }
     }
   }
-  const cut = polys.filter((q) => q.hatch >= 1).map((q) => q.p);
+  const cut = polys.filter((q) => q.hatch >= 1 && !yellow(q.p)).map((q) => q.p);
   const cutSet = new Set(cut);
 
   const out: Roles = {
@@ -81,9 +100,9 @@ export function sortRoles(page: VectorPage): Roles {
     const wall = named && roleOf(p) === "wall";
     const role: Role = named ? roleOf(p) : "fitting";
     if (wall) {
-      if (p.stroke && p.stroke !== WHITE) out.openings.push(p);
+      if (p.stroke && p.stroke !== WHITE && !yellow(p)) out.openings.push(p);
     } else if (role === "fitting") {
-      if (p.stroke === YELLOW || p.fill === YELLOW) continue;
+      if (yellow(p)) continue;
       if (p.fill && p.fill !== "pattern" && p.alpha < 1) out.slabs.push(p);
       else if (p.stroke || (p.fill && p.fill !== "pattern" && p.fill !== WHITE)) out.fittings.push(p);
     } else if (role === "furniture") out.furniture.push(p);

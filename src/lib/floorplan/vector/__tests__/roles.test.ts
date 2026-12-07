@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractPage } from "../extract";
-import { isCad, roleOfLayer, scaleOf, sortRoles, type Roles } from "../roles";
+import { isCad, isYellow, roleOfLayer, scaleOf, sortRoles, type Roles } from "../roles";
 import type { Pt, VPath, VectorPage } from "../types";
 
 const mk = (layer: string, pts: Pt[], o: Partial<VPath> = {}): VPath => ({
@@ -64,6 +64,32 @@ describe("sortRoles", () => {
     expect(r.furniture).toEqual([furn]);
     expect(r.floorLines).toEqual([fl]);
     expect(r.head).toEqual([head]);
+  });
+  it("drops demolition (yellow) in wall layers: a yellow cut, its hatch, yellow hatch and yellow lines", () => {
+    const L = "010 Aussenwände";
+    const hatchIn = (y0: number, stroke = "#000000") => [0, 1, 2].map((i) => mk(L, [[10 + i * 10, y0 + 2], [20 + i * 10, y0 + 12]], { stroke }));
+    const box = (y0: number, fill: string) => mk(L, [[0, y0], [100, y0], [100, y0 + 20], [0, y0 + 20]], { fill });
+    // a demolished wall: yellow fill (Archicad's #e6b708) with black hatch
+    const demolished = box(0, "#e6b708"), dHatch = hatchIn(0);
+    // a white polygon hatched only in yellow (another yellow: #f2cf1d)
+    const white = box(30, "#ffffff"), yHatch = hatchIn(30, "#f2cf1d");
+    // a yellow line of the wall layer outside any polygon, and a real cut next to it
+    const yLine = mk(L, [[300, 5], [340, 5]], { stroke: "#ffd500", lw: 0.5 });
+    const real = box(60, "#ffffff"), rHatch = hatchIn(60);
+    const r = sortRoles(page([demolished, ...dHatch, white, ...yHatch, yLine, real, ...rHatch]));
+    expect(r.cut).toEqual([real]);
+    expect(r.hatch).toBe(9);
+    const kept = [...r.openings, ...r.fittings, ...r.slabs];
+    for (const p of [demolished, ...dHatch, ...yHatch, yLine]) expect(kept).not.toContain(p);
+  });
+  it("tells demolition yellow by its hue band, not one exact colour", () => {
+    expect(["#e6b708", "#f2cf1d", "#ffd500", "#FFE033"].map(isYellow)).toEqual([true, true, true, true]);
+    expect(["#ff9900", "#ff8484", "#7a6a00", "#fff8dc", "#ffffff", "#000000", "pattern", null].map(isYellow)).toEqual(Array(8).fill(false));
+  });
+  it("keeps orange, red and dark yellow-green lines in wall layers (not demolition yellow)", () => {
+    const L = "010 Aussenwände";
+    const lines = ["#ff8484", "#ff9900", "#7a6a00", "#fed4d8"].map((c) => mk(L, [[300, 5], [340, 5]], { stroke: c, lw: 0.5 }));
+    expect(sortRoles(page(lines)).openings).toEqual(lines);
   });
   it("treats unlayered paths as drop when the page has layers, else as candidates", () => {
     const h = mk("(none)", [[10, 2], [20, 12]], { stroke: "#000" });
