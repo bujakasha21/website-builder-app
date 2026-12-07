@@ -4,11 +4,12 @@ export const stream = (dict: string, content: string): string =>
 
 /**
  * A one-page PDF (595 × 842 pt) whose content stream is `content`, with a correct xref table. `resources` is the page's
- * resource dictionary body; `objects` are added as objects 5, 6, … (refer to them as `5 0 R`, …).
+ * resource dictionary body; `objects` are added as objects 5, 6, … (refer to them as `5 0 R`, …); `catalog` adds
+ * entries to the catalog (e.g. /OCProperties).
  */
-export function pdfOf(content: string, o: { resources?: string; objects?: string[] } = {}): Uint8Array {
+export function pdfOf(content: string, o: { resources?: string; objects?: string[]; catalog?: string } = {}): Uint8Array {
   const objs = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Catalog /Pages 2 0 R ${o.catalog ?? ""} >>`,
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << ${o.resources ?? ""} >> >>`,
     stream("", content),

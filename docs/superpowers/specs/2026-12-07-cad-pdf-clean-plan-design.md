@@ -81,4 +81,4 @@ Exact keyword lists, thresholds (closing radius, pocket size, label search), pas
 
 ## Open for later
 
-Balconies per flat, dimensions on demand, flats as separate sheets, other floors/buildings, other CAD programs' layer names (Vectorworks, Allplan) once we have their PDFs, PDF/PNG export next to SVG.
+Balconies per flat, dimensions on demand, flats as separate sheets, other floors/buildings, other CAD programs' layer names (Vectorworks, Allplan) once we have their PDFs, PDF/PNG export next to SVG, PDFs without layers (CAD walls but no named layers: legend hatch samples read as walls and the plan head lands in the plan, so today the Plan view says the PDF needs a layered CAD export instead of drawing it).

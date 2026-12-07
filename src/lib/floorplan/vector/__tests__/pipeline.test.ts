@@ -108,10 +108,32 @@ describe("areaCheck", () => {
   });
 });
 
-describe.skipIf(!napi)("cleanPlanFromPdf on a page without CAD walls", () => {
-  it("returns null for a single rectangle", async () => {
-    const steps: string[] = [];
-    expect(await cleanPlanFromPdf(pdfOf("0 0 0 rg 100 100 200 150 re f"), deps((t) => steps.push(t)))).toBeNull();
+/** 20 hatched wall cuts in a row (CAD walls for `isCad`), optionally on an optional-content layer, plus `extra` content. */
+function wallsPdf(o: { layer?: string; extra?: string } = {}): Uint8Array {
+  const cuts = Array.from({ length: 20 }, (_, i) => `${40 + i * 25} 400 20 20 re f ${45 + i * 25} 405 m ${55 + i * 25} 415 l S`).join("\n");
+  const walls = `0 0 0 rg 0 0 0 RG 0.2 w\n${cuts}`;
+  const content = (o.layer ? `/OC /oc1 BDC\n${walls}\nEMC` : walls) + (o.extra ? `\n${o.extra}` : "");
+  return pdfOf(content, {
+    resources: `${o.layer ? "/Properties << /oc1 5 0 R >>" : ""} /Font << /F1 6 0 R >>`,
+    objects: [`<< /Type /OCG /Name (${o.layer ?? "unused"}) >>`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"],
+    catalog: o.layer ? "/OCProperties << /OCGs [5 0 R] /D << /Order [5 0 R] >> >>" : "",
+  });
+}
+/** A room stamp as text: name, number below it, area below and right (PDF y up). */
+const stampText = "BT /F1 12 Tf 60 300 Td (Zimmer) Tj ET BT /F1 12 Tf 66 282 Td (21.1) Tj ET BT /F1 8 Tf 96 268 Td (12.0 m) Tj ET";
+
+describe.skipIf(!napi)("cleanPlanFromPdf without a clean plan says why", () => {
+  it("a picture or a page without CAD walls: not-cad", async () => {
+    expect(await cleanPlanFromPdf(pdfOf("0 0 0 rg 100 100 200 150 re f"), deps())).toEqual({ reason: "not-cad" });
+  });
+  it("CAD walls but no layers: no-layers", async () => {
+    expect(await cleanPlanFromPdf(wallsPdf({ extra: stampText }), deps())).toEqual({ reason: "no-layers" });
+  });
+  it("CAD walls on layers but no room stamps: no-stamps", async () => {
+    expect(await cleanPlanFromPdf(wallsPdf({ layer: "010 Aussenwaende" }), deps())).toEqual({ reason: "no-stamps" });
+  });
+  it("stamps but no scale, neither printed nor from the stamps' areas: no-scale", async () => {
+    expect(await cleanPlanFromPdf(wallsPdf({ layer: "010 Aussenwaende", extra: stampText }), deps())).toEqual({ reason: "no-scale" });
   });
 });
 
@@ -120,8 +142,8 @@ describe.skipIf(!napi || !existsSync(FIX))("cleanPlanFromPdf on the Archicad pla
   it("draws the whole floor in the Wohnungen look, without warnings", async () => {
     const steps: string[] = [];
     const plan = await cleanPlanFromPdf(new Uint8Array(readFileSync(FIX)), deps((t) => steps.push(t)));
-    expect(plan).not.toBeNull();
-    const p = plan!;
+    if (!("svg" in plan)) throw new Error(`no clean plan: ${plan.reason}`);
+    const p = plan;
     expect(steps).toEqual(["Reading the layers", "Finding the rooms", "Recognising the flats", "Drawing"]);
     for (const id of GROUPS) expect(p.svg, id).toContain(`<g id="${id}">`);
     expect(p.svg.match(/id="Raum-/g)).toHaveLength(16);

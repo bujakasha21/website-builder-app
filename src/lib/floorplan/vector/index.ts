@@ -121,10 +121,17 @@ function roomIds(stamps: Stamp[]): string[] {
 }
 
 /**
- * The clean whole-floor plan of a vector CAD PDF (page 1), in the "Wohnungen" look. `null` when the page has no CAD
- * walls (fewer than 20 wall cuts) or no room stamps. Runs on the main thread, yielding between its steps.
+ * Why a PDF gives no clean plan: "not-cad" – a picture, or fewer than 20 wall cuts; "no-layers" – CAD walls but no
+ * named layers (without them legend samples become walls and the plan head lands in the plan); "no-stamps" – no room
+ * stamps; "no-scale" – no "1:NN" text and no printed area to measure it from.
  */
-export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): Promise<CleanPlan | null> {
+export type NoPlan = { reason: "not-cad" | "no-layers" | "no-stamps" | "no-scale" };
+
+/**
+ * The clean whole-floor plan of a vector CAD PDF (page 1), in the "Wohnungen" look, or why there is none (`NoPlan`).
+ * Runs on the main thread, yielding between its steps.
+ */
+export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): Promise<CleanPlan | NoPlan> {
   const { pdfjs, canvas: cv, Path2D: P, onStep } = deps;
 
   onStep?.("Reading the layers");
@@ -132,7 +139,9 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   const page = await extractPage(data, pdfjs);
   const r = sortRoles(page);
   const read = readStamps(page.texts);
-  if (!isCad(r) || !read.length) return null;
+  if (!isCad(r)) return { reason: "not-cad" };
+  if (!page.layers.length) return { reason: "no-layers" };
+  if (!read.length) return { reason: "no-stamps" };
   const W = Math.ceil(page.W), H = Math.ceil(page.H);
 
   onStep?.("Finding the rooms");
@@ -140,7 +149,7 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   let scale = scaleOf(page.texts);
   if (scale === null) {
     scale = await scaleFromAreas(r, page.texts, W, H, cv, P);
-    if (scale === null) return null;
+    if (scale === null) return { reason: "no-scale" };
     await pause();
   }
   const mPerPt = mPerPtOf(scale);

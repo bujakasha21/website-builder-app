@@ -9,7 +9,8 @@ import { fallbackCamera, rankOf, walkOrder, type Pt, type WalkStop } from "@/lib
 import type { WalkPlanStop } from "@/app/api/plan-walk/route";
 import WalkView from "@/components/plan/WalkView";
 import CleanPlan from "@/components/plan/CleanPlan";
-import type { CleanPlan as Vector } from "@/lib/floorplan/vector";
+import type { CleanPlan as Vector, NoPlan } from "@/lib/floorplan/vector";
+import { cleanNote, type Clean } from "@/components/plan/cleanNote";
 import { applyTo, latest, newSessionId } from "@/lib/floorplan/latest";
 
 /**
@@ -28,11 +29,9 @@ type Shot = { deg: number; img?: string; labeled?: string; labels?: Label[]; bus
 type Kind = "furn" | "empty";
 type View3d = "above" | "angles";
 /**
- * vector: the clean plan of a CAD PDF, made in the browser on upload. clean: how that went, so a session without a
- * vector can tell why: "made" (vector is there), "not-cad" (a PDF that is a picture or has no CAD walls), "failed" (the
- * pipeline threw), "image" (not a PDF). Sessions saved before the clean plan existed have neither field.
+ * vector: the clean plan of a CAD PDF, made in the browser on upload. clean: how that went (`Clean`), so a session
+ * without a vector can tell why. Sessions saved before the clean plan existed have neither field.
  */
-type Clean = "made" | "not-cad" | "failed" | "image";
 type Session = { name: string; page: string; crop: Crop | null; cropDone?: boolean; ratio: number; slots: Partial<Record<Key, Slot>>; style?: string; styleId?: string; view3d?: View3d; angles?: Partial<Record<Kind, Shot[]>>; walk?: Partial<Record<Kind, WalkStop[]>>; spent?: number; vector?: Vector; clean?: Clean; id?: string };
 
 const STORE = "ai-plan-render-v1";
@@ -51,19 +50,11 @@ const SQUASH = 0.85;
 const FRONT = 0.79;
 const freshShots = (): Shot[] => ANGLES.map((deg) => ({ deg }));
 
-/** why a session has no clean plan, said where the Plan would be; null when it has one or came from a picture */
-function cleanNote(x: Session): string | null {
-  if (x.vector || x.clean === "image" || x.clean === "made") return null;
-  if (x.clean === "not-cad") return "This PDF is a picture or has no CAD walls; the clean plan works with CAD exports (Archicad …)";
-  if (x.clean === "failed") return "The clean plan could not be made from this PDF.";
-  return "Upload the PDF again to get the clean plan.";
-}
-
 /**
- * The clean plan of a CAD PDF, made in the browser (pdf.js reads the vectors, a canvas finds the rooms). null when the
- * PDF is not a CAD plan; throws when the pipeline fails. `onStep` gets the progress text.
+ * The clean plan of a CAD PDF, made in the browser (pdf.js reads the vectors, a canvas finds the rooms), or why there
+ * is none (`NoPlan`); throws when the pipeline fails. `onStep` gets the progress text.
  */
-async function vectorPlan(f: File, onStep: (t: string) => void): Promise<Vector | null> {
+async function vectorPlan(f: File, onStep: (t: string) => void): Promise<Vector | NoPlan> {
   const [pdfjs, { cleanPlanFromPdf }] = await Promise.all([import("pdfjs-dist"), import("@/lib/floorplan/vector")]);
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
   // a fresh copy: pdf.js hands the buffer it gets to its worker, so the raster page's copy cannot be reused
@@ -372,11 +363,11 @@ export default function AiPlanStudio() {
         try {
           const vector = await vectorPlan(f, (t) => { if (mine()) setLoading(`${t} …`); });
           if (!mine()) return;
-          if (vector) {
+          if ("svg" in vector) {
             const [x, y, w, h] = vector.crop, W = canvas.width, H = canvas.height;
             next.vector = vector; next.clean = "made";
             next.crop = { x: Math.round(x * W), y: Math.round(y * H), w: Math.round(w * W), h: Math.round(h * H) };
-          } else next.clean = "not-cad";
+          } else next.clean = vector.reason;
         } catch (e) { if (!mine()) return; console.warn("Clean plan failed", e); next.clean = "failed"; }
       }
       live.current = next; setS(next); saveSession(next);
