@@ -78,9 +78,9 @@ describe("readStamps", () => {
       txt("16.6 m", 2294.6, 500.7, 8),
       txt("2.20", 2445.6, 407.6, 8), // a dimension elsewhere
     ];
-    expect(readStamps(texts)).toEqual([
-      { name: "Zimmer", num: "21.5", area: 16.6, x: 2258.7, y: 468.8, region: null, inside: false },
-    ]);
+    const out = readStamps(texts);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ name: "Zimmer", num: "21.5", area: 16.6, x: 2258.7, y: 468.8, region: null, inside: false });
   });
 
   it("takes any case, a decimal comma, and leaves number or area out when none is near", () => {
@@ -92,10 +92,10 @@ describe("readStamps", () => {
       txt("12.4", 400, 300), // too far below
       txt("Ankleide", 600, 100), // not a known name, and no room number below it
     ];
-    expect(readStamps(texts)).toEqual([
-      { name: "wc", num: null, area: 7.25, x: 100, y: 100, region: null, inside: false },
-      { name: "Balkon", num: null, area: null, x: 400, y: 100, region: null, inside: false },
-    ]);
+    const out = readStamps(texts);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ name: "wc", num: null, area: 7.25, x: 100, y: 100, region: null, inside: false });
+    expect(out[1]).toMatchObject({ name: "Balkon", num: null, area: null, x: 400, y: 100, region: null, inside: false });
   });
 });
 
@@ -190,6 +190,15 @@ describe("assignStamps", () => {
   it("never puts two bath stamps into one room, even when both are nearer the same one", () => {
     const out = assignStamps([stamp("Wc/Du", 40, 30), stamp("Bad", 90, 30)], two(), []);
     expect(new Set(out.map((s) => s.region))).toEqual(new Set([1, 2]));
+  });
+
+  it("tells the room a stamp is printed in from its whole name and number, not one point under a door line", () => {
+    const m = two();
+    const [s] = readStamps([txt("Zimmer", 50, 120), txt("21.5", 56, 138), txt("16.6 m", 86, 152, 8)]);
+    // a door leaf line runs through room 1 right under the name's start
+    for (let x = 20; x <= 139; x++) m.lab[124 * m.W + x] = -1;
+    const [out] = assignStamps([s], m, []);
+    expect(out).toMatchObject({ region: 1, inside: true });
   });
 
   it("takes stamps lying in a room as that room's", () => {

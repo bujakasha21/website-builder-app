@@ -7,8 +7,11 @@ import type { Pt, VPath, VText } from "./types";
  * A room stamp of the plan: name, number (`"21.5"`, flat 21) and printed area (m²).
  * `x`, `y`: as read, the name's baseline start; after `placeStamps`, the top-left corner of the label box.
  * `region`: the room it belongs to (`null` = none found); `inside`: it was printed inside that room.
+ * `at`: points over the printed name and number (from `readStamps`); without them, one point under the name's start.
  */
-export type Stamp = { name: string; num: string | null; area: number | null; x: number; y: number; region: number | null; inside: boolean };
+export type Stamp = {
+  name: string; num: string | null; area: number | null; x: number; y: number; region: number | null; inside: boolean; at?: Pt[];
+};
 
 const NUM = /^\d{1,2}\.\d{1,2}$/;
 const AREA = /^\d+([.,]\d+)?\s*m(²|2)?$/i;
@@ -42,8 +45,19 @@ const HOB_RINGS = 3;
 /** A curve whose ends are this close is closed (m). */
 const CLOSED_GAP_M = 0.01;
 
-/** The point under a stamp's name that tells which room it was printed in: right of its start, below its baseline (pt). */
+/** Without sample points: the point under a stamp's name that tells which room it was printed in (pt). */
 const ANCHOR: Pt = [10, 4];
+/** Sample points over a text: this many across it, at this share of its size above the baseline; a glyph is about
+ * GLYPH_W of the size wide. */
+const SAMPLES = 4;
+const SAMPLE_UP = 0.3;
+const GLYPH_W = 0.5;
+
+/** Points spread over a printed text (on its glyphs, not its baseline). */
+function samplesOf(t: VText): Pt[] {
+  const w = GLYPH_W * t.size * t.str.trim().length;
+  return Array.from({ length: SAMPLES }, (_, k): Pt => [t.x + (w * (k + 0.5)) / SAMPLES, t.y - SAMPLE_UP * t.size]);
+}
 
 /** Label box: 6.6 pt per character of the name, at least 40, plus 6; 28 high (two lines). */
 const LABEL_CHAR_W = 6.6;
@@ -97,7 +111,7 @@ export function readStamps(texts: VText[]): Stamp[] {
     if (num) used.add(num);
     return {
       name: t.str.trim(), num: num ? num.str.trim() : null, area: area ? parseFloat(area.str.trim().replace(",", ".")) : null,
-      x: t.x, y: t.y, region: null, inside: false,
+      x: t.x, y: t.y, region: null, inside: false, at: [...samplesOf(t), ...(num ? samplesOf(num) : [])],
     };
   };
   for (const t of texts) if (known(t.str)) out.push(stamp(t, nearest(t, isNum), nearest(t, isArea)));
@@ -194,8 +208,15 @@ export function sanitaryRooms(fittings: VPath[], map: RoomMap, hobs: Pt[], mPerP
  */
 export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary?: Set<number>): Stamp[] {
   const out = stamps.map((s): Stamp => ({ ...s, region: null, inside: false }));
+  // the room most of the stamp's points lie in (a wall or door line under one point does not decide it)
   for (const s of out) {
-    const id = regionAt(map, [s.x + ANCHOR[0], s.y + ANCHOR[1]]);
+    const votes = new Map<number, number>();
+    for (const p of s.at ?? [[s.x + ANCHOR[0], s.y + ANCHOR[1]]]) {
+      const id = regionAt(map, p);
+      if (id >= 0) votes.set(id, (votes.get(id) ?? 0) + 1);
+    }
+    let id = -1, best = 0;
+    for (const [k, v] of votes) if (v > best) [id, best] = [k, v];
     if (map.inside(id)) {
       s.region = id;
       s.inside = true;
