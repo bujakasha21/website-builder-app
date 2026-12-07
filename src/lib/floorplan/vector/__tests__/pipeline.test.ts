@@ -1,8 +1,10 @@
 import { existsSync, readFileSync } from "fs";
 import { describe, expect, it } from "vitest";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { extractPage } from "../extract";
 import { legendText, type Flat } from "../flats";
 import { areaCheck, cleanPlanFromPdf } from "../index";
+import { sortRoles } from "../roles";
 import type { CanvasFactory, Path2DCtor, Region, RoomMap } from "../rooms";
 import type { Stamp } from "../stamps";
 import { drawSvg } from "../svg";
@@ -163,5 +165,13 @@ describe.skipIf(!napi || !existsSync(FIX))("cleanPlanFromPdf on the Archicad pla
     expect(p.widthMm).toBeCloseTo(((w * 2664.57) * 25.4) / 72, 0);
     expect(p.svg).toContain('data-wohnung="shared"');
     expect(p.warnings).toEqual([]);
+    // every wall cut and every window/door line of the plan is drawn, once
+    const r = sortRoles(await extractPage(new Uint8Array(readFileSync(FIX)), pdfjs));
+    const paths = (id: string) => {
+      const at = p.svg.indexOf(`<g id="${id}">`);
+      return (p.svg.slice(at, p.svg.indexOf("</g>", at)).match(/<path /g) ?? []).length;
+    };
+    expect(paths("Waende")).toBe(r.cut.length);
+    expect(paths("Fenster-Tueren")).toBe(r.openings.length);
   }, 60_000);
 });
