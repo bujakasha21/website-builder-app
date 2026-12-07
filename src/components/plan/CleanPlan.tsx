@@ -1,8 +1,9 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- Blob and data URLs, made in the browser: next/image has nothing to optimise */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CleanPlan as Plan } from "@/lib/floorplan/vector";
 import { legendText } from "@/lib/floorplan/vector/flats";
+import { sheetPlacement, viewBoxOf } from "./cleanPlanSheet";
 
 /** zoom range and the step of the buttons; the picture can always be dragged a little, but never out of sight */
 const K_MAX = 8, K_STEP = 1.25, SLACK = 0.3;
@@ -56,14 +57,19 @@ export default function CleanPlan({ plan, page, name }: { plan: Plan; page: stri
   };
 
   const ratio = plan.widthMm / plan.heightMm;
-  const [x, y, w, h] = plan.crop;
+  // the architect's page under the plan, placed in the SVG's viewBox units once its own ratio is known
+  const [pageRatio, setPageRatio] = useState(0);
+  const vb = useMemo(() => viewBoxOf(plan.svg), [plan.svg]);
+  const at = vb && pageRatio ? sheetPlacement(vb, plan.crop, pageRatio) : null;
   const scaleText = `1:${plan.scale} · ${Math.round(plan.widthMm)} × ${Math.round(plan.heightMm)} mm`;
 
   return (
     <div className="cp grid gap-3 min-w-0">
       <Viewer ratio={ratio} at0={0.5}
         clean={<img ref={img} alt={`${name}, clean plan`} draggable={false} className="cp-fill" />}
-        original={<img src={page} alt="" draggable={false} className="cp-sheet" style={{ width: `${100 / w}%`, height: `${100 / h}%`, left: `${(-x / w) * 100}%`, top: `${(-y / h) * 100}%` }} />} />
+        planPart={at?.plan ?? 1}
+        original={<img src={page} alt="" draggable={false} className="cp-sheet" onLoad={(e) => setPageRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+          style={at ? { width: `${at.width}%`, height: `${at.height}%`, left: `${at.left}%`, top: `${at.top}%` } : { visibility: "hidden" }} />} />
       <div className="cp-foot">
         <ul className="cp-legend" aria-label="Flats">
           {plan.flats.map((f) => (
@@ -90,7 +96,7 @@ export default function CleanPlan({ plan, page, name }: { plan: Plan; page: stri
  * Two pictures of the same box laid over each other: `original` left of the compare handle, `clean` right of it.
  * Wheel, pinch and the buttons zoom (around the pointer), a drag moves; the handle stays where it is on screen.
  */
-function Viewer({ ratio, at0, clean, original }: { ratio: number; at0: number; clean: React.ReactNode; original: React.ReactNode }) {
+function Viewer({ ratio, at0, clean, original, planPart }: { ratio: number; at0: number; clean: React.ReactNode; original: React.ReactNode; planPart: number }) {
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [t, setTState] = useState({ k: 1, x: 0, y: 0 });
@@ -155,7 +161,8 @@ function Viewer({ ratio, at0, clean, original }: { ratio: number; at0: number; c
       onPointerCancel={(e) => { pts.current.delete(e.pointerId); pinch.current = null; }}>
       <div className="cp-layer" style={layer}>{clean}</div>
       <div className="cp-clip" style={{ clipPath: `inset(0 ${(1 - at) * 100}% 0 0)` }}>
-        <div className="cp-layer cp-original" style={layer}>{original}</div>
+        {/* the architect's side covers the plan only, the legend band below stays the clean one */}
+        <div className="cp-layer cp-original" style={{ ...layer, clipPath: `inset(0 0 ${(1 - planPart) * 100}% 0)` }}>{original}</div>
       </div>
       {at > 0.12 ? <span className="cp-tag l">Architect</span> : null}
       {at < 0.88 ? <span className="cp-tag r">Clean plan</span> : null}
