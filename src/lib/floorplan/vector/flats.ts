@@ -9,8 +9,13 @@ export type Flat = { id: string; color: string; rooms: number; m2: number; regio
 const PALETTE = ["#d9e6f6", "#d7eedb", "#f8e6c8", "#f3dbe6", "#e6e0f5", "#fbefc4"];
 /** An unstamped room joins a flat it touches within this distance, across the wall (metres). */
 const PROBE_M = 0.64;
-/** A neighbour flat needs at least this share of the strongest contact (rays hitting it) to count. */
-const MIN_CONTACT = 0.15;
+/**
+ * Shared wall up to this long is a corner graze and ignored (metres). Chosen from the Archicad fixture: the laundry's
+ * graze on flat 21 measures 0.92 m, the shortest real contact of the stair hall 2.68 m.
+ */
+const GRAZE_M = 1.5;
+/** Pixel step of the contact scan along a room's edge (px). */
+const SCAN_STEP = 2;
 
 const OUTDOOR = /^(balkon|loggia|terrasse|sitzplatz)$/i;
 const KITCHEN = /küche|kochen/i;
@@ -32,23 +37,26 @@ export function legendText(f: Flat): string {
 
 const flatOf = (s: Stamp): string | null => (s.num === null ? null : s.num.split(".")[0]);
 
-/** Flat ids of the stamped regions a region touches within `probe` px across walls, with the number of rays that hit each (4 directions, every 2nd pixel). */
-function neighbours(map: RoomMap, id: number, probe: number, flatOfRegion: Map<number, string>): Map<string, number> {
+/** Flat ids of the stamped regions a region touches within `probe` px across walls, with the length of shared wall (metres) – one ray from each edge pixel (every SCAN_STEP-th) in each of 4 directions. */
+function neighbours(map: RoomMap, id: number, probe: number, mPerPt: number, flatOfRegion: Map<number, string>): Map<string, number> {
   const out = new Map<string, number>();
   const [x0, y0, x1, y1] = map.regions[id].box;
   const { W, H, lab } = map;
   const dirs: Pt[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  for (let y = y0; y <= y1; y += 2) {
-    for (let x = x0; x <= x1; x += 2) {
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
       if (lab[y * W + x] !== id) continue;
       for (const [dx, dy] of dirs) {
+        if ((dx !== 0 ? y : x) % SCAN_STEP !== 0) continue; // sample every SCAN_STEP-th line along the edge
+        const ex = x + dx, ey = y + dy;
+        if (ex >= 0 && ey >= 0 && ex < W && ey < H && lab[ey * W + ex] === id) continue; // not an edge pixel this way
         for (let k = 1; k <= probe; k++) {
           const nx = x + dx * k, ny = y + dy * k;
           if (nx < 0 || ny < 0 || nx >= W || ny >= H) break;
           const v = lab[ny * W + nx];
           if (v === id || v === -1) continue;
           const f = flatOfRegion.get(v);
-          if (f !== undefined) out.set(f, (out.get(f) ?? 0) + 1);
+          if (f !== undefined) out.set(f, (out.get(f) ?? 0) + SCAN_STEP * mPerPt);
           break;
         }
       }
@@ -76,11 +84,10 @@ export function flatsOf(
   const probe = Math.round(PROBE_M / mPerPt);
   for (const r of map.regions) {
     if (!map.inside(r.id) || stamped.has(r.id) || outdoorRegions.has(r.id)) continue;
-    const hits = neighbours(map, r.id, probe, stamped);
-    const top = Math.max(0, ...hits.values());
-    // a flat only counts as a neighbour with a real stretch of wall in common, not a corner graze
-    const near = [...hits].filter(([, n]) => n >= top * MIN_CONTACT).map(([f]) => f);
-    regionFlat[r.id] = near.length === 1 ? near[0] : "shared";
+    const contact = [...neighbours(map, r.id, probe, mPerPt, stamped)].sort((a, b) => b[1] - a[1]);
+    // joins a flat only when it has a real stretch of wall in common and every other contact is a corner graze
+    const real = contact.filter(([, m]) => m > GRAZE_M);
+    regionFlat[r.id] = real.length === 1 ? real[0][0] : "shared";
   }
 
   const hobRegions = new Set<number>();

@@ -78,15 +78,35 @@ describe("flatsOf", () => {
     expect(r.flats[1].rooms).toBe(1); // living only, no kitchen
   });
   it("a hob in a region gives the half room and an unstamped neighbour of one flat joins it", () => {
-    const m2 = mapOf(400, 200, [
-      { box: [10, 10, 90, 90], m2: 10 },
-      { box: [95, 10, 140, 90], m2: 4 },
+    const m2 = mapOf(400, 300, [
+      { box: [10, 10, 90, 190], m2: 10 },
+      { box: [95, 10, 140, 190], m2: 4 },
     ]);
     const r = flatsOf([stamp("Zimmer", "21.1", 10, 1), stamp("Wohnen", "21.2", 20, null)], m2, [[50, 50]], mPerPt);
     expect(r.regionFlat[2]).toBe("21");
     expect(r.flats[0].regions).toEqual([1, 2]);
     expect(r.flats[0].rooms).toBe(2.5); // Zimmer + Wohnen(stamp w/o region still counts) + hob
     expect(r.flats[0].color).toBe("#d9e6f6");
+  });
+});
+
+describe("flatsOf contact rule", () => {
+  const mPerPt = M_PER_PT_50;
+  // flat A: room 1 left of the unstamped room 2 (full wall, 200 px = 3.5 m); flat B: room 3 right of room 2, offset in y
+  const build = (bTop: number) =>
+    mapOf(600, 500, [
+      { box: [10, 10, 100, 210], m2: 15 },
+      { box: [105, 10, 199, 210], m2: 10 },
+      { box: [204, bTop, 300, bTop + 200], m2: 15 },
+    ]);
+  const st = [stamp("Zimmer", "21.1", 15, 1), stamp("Zimmer", "22.1", 15, 3)];
+  it("joins the flat along a full wall when the other flat only grazes a corner", () => {
+    const r = flatsOf(st, build(200), [], mPerPt); // overlap with room 2: 10 px = 0.18 m
+    expect(r.regionFlat[2]).toBe("21");
+  });
+  it("shares a room that touches a second flat along a real stretch of wall", () => {
+    const r = flatsOf(st, build(60), [], mPerPt); // overlap 150 px = 2.6 m
+    expect(r.regionFlat[2]).toBe("shared");
   });
 });
 
@@ -111,6 +131,11 @@ describe.skipIf(!napi || !existsSync(FIX))("flats on the Archicad plan", () => {
     expect(shared).toHaveLength(1);
     expect(shared[0].m2).toBeGreaterThan(19.0);
     expect(shared[0].m2).toBeLessThan(20.5);
+    // every region: flat, or shared (region 0 = outside is not a room)
+    expect(regionFlat).toEqual({
+      1: "23", 2: "23", 3: "23", 4: "21", 5: "21", 6: "21", 7: "shared", 8: "23", 9: "23",
+      10: "22", 11: "22", 12: "21", 13: "21", 14: "22", 15: "22",
+    });
     const laundry = m.lab[667 * m.W + 1652];
     expect(regionFlat[laundry]).toBe("22");
   }, 30000);
