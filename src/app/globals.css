@@ -2611,7 +2611,10 @@ button.pg-row, .pg-row > button:first-child { flex: 1; display: flex; align-item
 /* . */
 
 /* ══ the clean CAD plan in /studio (CleanPlan): zoom, compare handle, flats legend, warnings ═════════ */
-.cp-view { position: relative; width: 100%; max-height: 72vh; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1px var(--line); touch-action: none; user-select: none; cursor: grab; }
+/* .cp is a size container: its width comes from its parent only, never from what is inside. The view's height is
+   its width over the plan's ratio (--cp-ratio), at most 72vh; contain: strict keeps the zoomed layers out of its size. */
+.cp { container-type: inline-size; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.cp-view { position: relative; width: 100%; min-width: 0; height: min(72vh, calc(100cqw / var(--cp-ratio, 2))); contain: strict; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1px var(--line); touch-action: none; user-select: none; cursor: grab; }
 .cp-view:active { cursor: grabbing; }
 .cp-layer { position: absolute; overflow: hidden; }
 .cp-original { background: #fff; }

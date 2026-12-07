@@ -6,6 +6,8 @@ import { legendText } from "@/lib/floorplan/vector/flats";
 
 /** zoom range and the step of the buttons; the picture can always be dragged a little, but never out of sight */
 const K_MAX = 8, K_STEP = 1.25, SLACK = 0.3;
+/** guard: no layer is ever drawn bigger than this many times the box, whatever a measurement says */
+const LAYER_MAX = 20;
 /** the PNG is drawn at twice the SVG's own size (its mm at 96 dpi), capped below the browsers' canvas limit */
 const PNG_SCALE = 2, PNG_MAX = 16000;
 
@@ -98,10 +100,13 @@ function Viewer({ ratio, at0, clean, original }: { ratio: number; at0: number; c
   const pts = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ d: number; k: number } | null>(null);
 
+  // the box's client size; it can never be bigger than the window (a guard: the box's size is set by its parent and
+  // its CSS, never by the layers inside it, but a wrong measurement must not grow the page)
   useLayoutEffect(() => {
     const el = box.current; if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
-    ro.observe(el); setSize({ w: el.clientWidth, h: el.clientHeight });
+    const measure = () => setSize({ w: Math.min(el.clientWidth, document.documentElement.clientWidth), h: Math.min(el.clientHeight, window.innerHeight) });
+    const ro = new ResizeObserver(measure);
+    ro.observe(el); measure();
     return () => ro.disconnect();
   }, []);
 
@@ -123,13 +128,14 @@ function Viewer({ ratio, at0, clean, original }: { ratio: number; at0: number; c
     return () => el.removeEventListener("wheel", wheel);
   });
 
-  const layer: React.CSSProperties = { left: (size.w - fw * t.k) / 2 + t.x, top: (size.h - fh * t.k) / 2 + t.y, width: fw * t.k, height: fh * t.k };
+  const lw = Math.min(fw * t.k, LAYER_MAX * size.w), lh = Math.min(fh * t.k, LAYER_MAX * size.h);
+  const layer: React.CSSProperties = { left: (size.w - lw) / 2 + t.x, top: (size.h - lh) / 2 + t.y, width: lw, height: lh };
   const stop = (e: React.PointerEvent) => e.stopPropagation();
   const handleTo = (clientX: number) => { const r = box.current!.getBoundingClientRect(); setAt(Math.min(1, Math.max(0, (clientX - r.left) / r.width))); };
   const zoomed = Math.abs(t.k - 1) > 0.01 || Math.abs(t.x) > 1 || Math.abs(t.y) > 1;
 
   return (
-    <div ref={box} className="cp-view" style={{ aspectRatio: String(ratio) }}
+    <div ref={box} className="cp-view" style={{ "--cp-ratio": ratio } as React.CSSProperties}
       onPointerDown={(e) => {
         box.current!.setPointerCapture(e.pointerId); pts.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pts.current.size === 2) { const [a, b] = [...pts.current.values()]; pinch.current = { d: Math.hypot(a.x - b.x, a.y - b.y), k: tr.current.k }; }
