@@ -192,6 +192,23 @@ describe("flatsOf access rule", () => {
     );
     expect([r2.regionFlat[4], r2.regionFlat[2]]).toEqual(["shared", "shared"]);
   });
+  it("warns when a stamp placed from outside the plan sits in a room with no door into its own flat", () => {
+    // A (21.1, printed in it) | U | B (22.1); the bath 21.2 was placed from the architect's row into U
+    const bath = { ...stamp("Wc/Du", "21.2", 4, 2), inside: false };
+    const noDoor = flatsOf([...st, bath], walled(sx([A, U, B]), [[201, 100, 210, 140, 2]]), [], mPerPt);
+    expect(noDoor.warnings).toEqual(["21.2 Wc/Du: its room is not reached from flat 21"]);
+    const door = flatsOf([...st, bath], walled(sx([A, U, B]), [[101, 100, 110, 140, 2]]), [], mPerPt);
+    expect(door.warnings).toEqual([]);
+  });
+  it("warns when one room holds stamps of two flats", () => {
+    const r = flatsOf([...st, stamp("Reduit", "22.2", 3, 1)], walled(sx([A, U, B])), [], mPerPt);
+    expect(r.warnings).toContain("Room 21.1, 22.2 holds stamps of flats 21, 22");
+  });
+  it("warns when the plan has stamps but no room numbers", () => {
+    const r = flatsOf([stamp("Zimmer", null, 15, 1), stamp("Küche", null, 8, 3)], walled(sx([A, U, B])), [], mPerPt);
+    expect(r.flats).toEqual([]);
+    expect(r.warnings).toEqual(["No room numbers found: flats not recognised"]);
+  });
   it("without doors, a dominant wall to A and a 1.2 m wall to B is shared", () => {
     const B2: R = { box: [211, 150, 300, 350], m2: 15 }; // overlaps U along 61 px = 1.1 m
     const r = flatsOf(st, walled(sx([A, U, B2])), [], mPerPt);

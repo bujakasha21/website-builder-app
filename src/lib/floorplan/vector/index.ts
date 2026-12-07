@@ -1,5 +1,5 @@
 import { extractPage } from "./extract";
-import { flatsOf, type Flat } from "./flats";
+import { doorsOf, flatsOf, type Flat } from "./flats";
 import { boxOf, type Box } from "./geom";
 import { OUTDOOR } from "./names";
 import { isCad, scaleOf, sortRoles, type Roles } from "./roles";
@@ -150,8 +150,9 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
 
   onStep?.("Recognising the flats");
   await pause();
-  const assigned = assignStamps(read, map, hobs, sanitaryRooms(r.fittings, map, hobs, mPerPt));
-  const { flats, regionFlat, warnings: flatWarnings } = flatsOf(assigned, map, hobs, mPerPt);
+  const doors = doorsOf(map, mPerPt);
+  const assigned = assignStamps(read, map, hobs, sanitaryRooms(r.fittings, map, hobs, mPerPt), doors.linked);
+  const { flats, regionFlat, warnings: flatWarnings } = flatsOf(assigned, map, hobs, mPerPt, doors);
   const ink = inkOf([...r.fittings, ...r.furniture, ...r.openings], W, H, cv, P);
   await pause();
   const stamps = placeStamps(assigned, map, ink, furnitureCentreOf(r.furniture, map), hobs);

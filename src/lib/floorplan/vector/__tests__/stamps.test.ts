@@ -281,6 +281,20 @@ describe("assignStamps", () => {
     expect(out.map((s) => s.region)).toEqual([2, null]);
   });
 
+  it("prefers a bath or kitchen room with a door into a room printed with the same flat's stamp", () => {
+    // room 1 (nearer) and room 2 are small bath rooms, room 3 holds 21.5 printed in it; only room 2 has a door to room 3
+    const m = mapOf(480, 220, [
+      { box: [20, 80, 139, 179], m2: 5 }, { box: [170, 80, 289, 179], m2: 5 }, { box: [320, 80, 439, 179], m2: 20 },
+    ]);
+    const stamps = [stamp("Zimmer", 330, 120, { num: "21.5" }), stamp("Wc/Du", 40, 30, { num: "21.1" })];
+    const linked = (u: number, v: number) => (u === 2 && v === 3) || (u === 3 && v === 2);
+    expect(assignStamps(stamps, m, [], undefined, linked).map((s) => s.region)).toEqual([3, 2]);
+    // another flat's bath is not drawn to flat 21's door; without links: the nearest
+    const other = [stamps[0], stamp("Wc/Du", 40, 30, { num: "22.1" })];
+    expect(assignStamps(other, m, [], undefined, linked).map((s) => s.region)).toEqual([3, 1]);
+    expect(assignStamps(stamps, m, []).map((s) => s.region)).toEqual([3, 1]);
+  });
+
   it("leaves a stamp with nowhere to go unassigned", () => {
     const m = mapOf(320, 220, [{ box: [20, 80, 139, 179], m2: 12 }]);
     expect(assignStamps([stamp("Wc/Du", 40, 30), stamp("Küche", 40, 30)], m, []).map((s) => s.region)).toEqual([null, null]);

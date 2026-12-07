@@ -204,9 +204,13 @@ export function sanitaryRooms(fittings: VPath[], map: RoomMap, hobs: Pt[], mPerP
  * order – to the nearest room (by its centre) without a stamp printed in it that is: for a bath, smaller than
  * 9 m² with no bath stamp yet and no hob (and, when `sanitary` is given, in it); for a kitchen, one with a hob;
  * for any other, one already holding a non-bath stamp of the same flat. Outdoor stamps (Balkon, Loggia,
- * Terrasse, Sitzplatz) printed outside a room are never assigned. No such room → `region: null`.
+ * Terrasse, Sitzplatz) printed outside a room are never assigned. No such room → `region: null`. With `linked` (door
+ * links between rooms, `doorsOf` in flats), a bath or kitchen room with a door into a room holding a stamp of the same
+ * flat printed in it is preferred to a nearer one without.
  */
-export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary?: Set<number>): Stamp[] {
+export function assignStamps(
+  stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary?: Set<number>, linked?: (u: number, v: number) => boolean,
+): Stamp[] {
   const out = stamps.map((s): Stamp => ({ ...s, region: null, inside: false }));
   // the room most of the stamp's points lie in (a wall or door line under one point does not decide it)
   for (const s of out) {
@@ -235,11 +239,15 @@ export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary
       : is(KITCHEN, s.name)
         ? (id: number) => hobRooms.has(id)
         : (id: number) => held(id).some((t) => !is(BATH, t.name) && flatOf(t) === flatOf(s));
-    let best: number | null = null, bestD = Infinity;
+    const homes = linked && (is(BATH, s.name) || is(KITCHEN, s.name))
+      ? [...new Set(out.filter((t) => t.inside && flatOf(t) !== null && flatOf(t) === flatOf(s)).map((t) => t.region!))]
+      : [];
+    const home = (id: number) => homes.some((h) => linked!(id, h));
+    let best: number | null = null, bestD = Infinity, bestHome = false;
     for (const g of rooms) {
       if (!fits(g.id, g.m2)) continue;
-      const d = Math.hypot(s.x - g.c[0], s.y - g.c[1]);
-      if (d < bestD) [best, bestD] = [g.id, d];
+      const d = Math.hypot(s.x - g.c[0], s.y - g.c[1]), h = homes.length > 0 && home(g.id);
+      if ((h && !bestHome) || (h === bestHome && d < bestD)) [best, bestD, bestHome] = [g.id, d, h];
     }
     s.region = best;
   }

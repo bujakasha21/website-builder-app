@@ -78,9 +78,25 @@ function contactsOf(map: RoomMap, id: number, probe: number, mPerPt: number): Ma
   return out;
 }
 
+type ContactsOf = (id: number) => Map<number, Contact> | undefined;
+
 /** Door link: opening contact above GRAZE_M_OPEN between rooms `u` and `v`, measured from either side. */
-const doorLink = (contacts: Map<number, Map<number, Contact>>, u: number, v: number): boolean =>
-  (contacts.get(u)?.get(v)?.open ?? 0) > GRAZE_M_OPEN || (contacts.get(v)?.get(u)?.open ?? 0) > GRAZE_M_OPEN;
+const doorLink = (contacts: ContactsOf, u: number, v: number): boolean =>
+  (contacts(u)?.get(v)?.open ?? 0) > GRAZE_M_OPEN || (contacts(v)?.get(u)?.open ?? 0) > GRAZE_M_OPEN;
+
+/** The rooms' contacts, each measured once when first asked for, and the door links they give. */
+export type Doors = { contacts: (id: number) => Map<number, Contact>; linked: (u: number, v: number) => boolean };
+
+export function doorsOf(map: RoomMap, mPerPt: number): Doors {
+  const probe = Math.round(PROBE_M / mPerPt);
+  const seen = new Map<number, Map<number, Contact>>();
+  const contacts = (id: number) => {
+    let c = seen.get(id);
+    if (!c) seen.set(id, (c = contactsOf(map, id, probe, mPerPt)));
+    return c;
+  };
+  return { contacts, linked: (u, v) => doorLink(contacts, u, v) };
+}
 
 /**
  * Decides unstamped rooms `ids` from their contacts (`pick` = metres of opening or wall contact, above `min` counts),
@@ -113,7 +129,7 @@ function decide(
     const round: [number, string | "shared"][] = [];
     for (const u of undecided) {
       const f = reach(u);
-      const offShared = f.size === 0 && [...contacts.keys()].some((v) => regionFlat[v] === "shared" && doorLink(contacts, u, v));
+      const offShared = f.size === 0 && [...contacts.keys()].some((v) => regionFlat[v] === "shared" && doorLink((id) => contacts.get(id), u, v));
       if (f.size >= 2 || offShared) round.push([u, "shared"]);
       else if (f.size === 1 && ![...undecided].some((v) => v !== u && link(u, v))) round.push([u, [...f][0]]);
     }
@@ -158,9 +174,11 @@ function decide(
  * shared – see `decide` for the order-free details; a room whose only doors lead to the shared hall is shared too.
  * Only a room with no door to any inside room falls back to wall contact (rays through at most 0.64 m of wall): one
  * flat above GRAZE_M joins, anything else is shared. Doors to the outside (region 0, windows) do not count.
+ * Warnings: no room numbers at all; a room holding stamps of two or more flats (it joins the first); a stamp placed
+ * from outside the plan into a room with no door to another room of its flat; a room name the plan does not know.
  */
 export function flatsOf(
-  stamps: Stamp[], map: RoomMap, hobs: Pt[], mPerPt: number,
+  stamps: Stamp[], map: RoomMap, hobs: Pt[], mPerPt: number, doors: Doors = doorsOf(map, mPerPt),
 ): { flats: Flat[]; regionFlat: Record<number, string | "shared">; warnings: string[] } {
   const warnings: string[] = [];
   const indoor = stamps.filter((s) => s.num !== null && !OUTDOOR.test(s.name.trim()));
@@ -168,17 +186,24 @@ export function flatsOf(
 
   const regionFlat: Record<number, string | "shared"> = {};
   const assigned = new Map<number, string>(); // region -> flat (stamped or joined)
+  if (stamps.length && !indoor.length) warnings.push("No room numbers found: flats not recognised");
   for (const s of indoor) if (s.region !== null && !assigned.has(s.region)) assigned.set(s.region, flatOf(s)!);
+  for (const id of new Set(indoor.map((s) => s.region))) {
+    if (id === null) continue;
+    const here = indoor.filter((s) => s.region === id);
+    const fs = [...new Set(here.map((s) => flatOf(s)!))];
+    if (fs.length > 1) warnings.push(`Room ${here.map((s) => s.num).join(", ")} holds stamps of flats ${fs.join(", ")}`);
+  }
   const outdoorRegions = new Set(stamps.filter((s) => OUTDOOR.test(s.name.trim()) && s.region !== null).map((s) => s.region!));
   for (const [r, f] of assigned) regionFlat[r] = f;
 
-  const probe = Math.round(PROBE_M / mPerPt);
   const pending = map.regions.filter((r) => map.inside(r.id) && !assigned.has(r.id) && !outdoorRegions.has(r.id)).map((r) => r.id);
-  const contacts = new Map(pending.map((id) => [id, contactsOf(map, id, probe, mPerPt)]));
+  const contacts = new Map(pending.map((id) => [id, doors.contacts(id)]));
 
   const undecided = decide(pending, contacts, assigned, regionFlat, (k) => k.open, GRAZE_M_OPEN);
   // a room left with a door to another inside room is not decided by its walls
-  const hasDoor = (u: number) => [...contacts.get(u)!.keys(), ...contacts.keys()].some((v) => v !== u && map.inside(v) && doorLink(contacts, u, v));
+  const hasDoor = (u: number) =>
+    [...contacts.get(u)!.keys(), ...contacts.keys()].some((v) => v !== u && map.inside(v) && doorLink((id) => contacts.get(id), u, v));
   const noDoor = undecided.filter((u) => !hasDoor(u));
   for (const id of undecided) if (hasDoor(id)) regionFlat[id] = "shared";
   for (const id of decide(noDoor, contacts, assigned, regionFlat, (k) => k.wall, GRAZE_M)) regionFlat[id] = "shared";
@@ -199,6 +224,14 @@ export function flatsOf(
       m2: Math.round(m2 * 10) / 10, regions,
     };
   });
+  // a stamp the architect printed outside the plan, placed by its kind into a room its flat cannot be reached from
+  for (const s of indoor) {
+    if (s.inside || s.region === null) continue;
+    const f = flatOf(s)!, id = s.region;
+    const others = Object.keys(regionFlat).map(Number).filter((r) => r !== id && regionFlat[r] === f);
+    if (others.length && !others.some((r) => doors.linked(id, r)))
+      warnings.push(`${`${s.num} ${s.name}`.trim()}: its room is not reached from flat ${f}`);
+  }
   for (const s of stamps) if (!known(s.name)) warnings.push(`${s.num ?? ""}: room name '${s.name}' not recognised`);
   return { flats, regionFlat, warnings };
 }
