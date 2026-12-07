@@ -67,9 +67,11 @@ function label({ stamp: s, id, wohnung }: RoomLabel): string {
   return `<g id="${esc(id)}"${data}>${name}${area}</g>`;
 }
 
-/** Legend rows below the plan: as many columns as fit the plan's width. */
-function legend(flats: Flat[], x0: number, top: number, width: number): string[] {
-  const cols = Math.max(1, Math.floor(width / LEGEND_COL));
+/** Legend columns that fit a plan `w` wide, inside its side margins (LEGEND_TOP each side); at least one. */
+const legendCols = (w: number): number => Math.max(1, Math.floor((w - 2 * LEGEND_TOP) / LEGEND_COL));
+
+/** Legend rows below the plan, `cols` entries per row. */
+function legend(flats: Flat[], x0: number, top: number, cols: number): string[] {
   return flats.map((f, i) => {
     const x = x0 + (i % cols) * LEGEND_COL, y = top + Math.floor(i / cols) * LEGEND_ROW;
     return `<g id="Legende-Wohnung-${esc(f.id)}" data-wohnung="${esc(f.id)}"><rect x="${n(x)}" y="${n(y)}" width="${SWATCH}" height="${SWATCH}" rx="3" fill="${f.color}" stroke="${INK}" stroke-width="0.4"/><text x="${n(x + SWATCH + 10)}" y="${n(y + SWATCH / 2 + 4)}" font-family="${FONT}" font-size="${LEGEND_SIZE}" font-weight="600" fill="${INK}">${esc(legendText(f))}</text></g>`;
@@ -83,7 +85,8 @@ function legend(flats: Flat[], x0: number, top: number, width: number): string[]
 export function drawSvg(d: Drawing): { svg: string; widthMm: number; heightMm: number } {
   const [x0, y0, x1, y1] = d.box;
   const w = x1 - x0;
-  const rows = d.flats.length ? Math.ceil(d.flats.length / Math.max(1, Math.floor(w / LEGEND_COL))) : 0;
+  const cols = legendCols(w);
+  const rows = Math.ceil(d.flats.length / cols);
   const h = y1 - y0 + (rows ? LEGEND_TOP + (rows - 1) * LEGEND_ROW + SWATCH + LEGEND_BOTTOM : 0);
   const widthMm = Math.round(w * PT_TO_MM * 10) / 10, heightMm = Math.round(h * PT_TO_MM * 10) / 10;
 
@@ -98,7 +101,7 @@ export function drawSvg(d: Drawing): { svg: string; widthMm: number; heightMm: n
     g("Fenster-Tueren", d.openings.map((p) => path(p, `fill="none" stroke="${LINE}" stroke-width="${p.lw > THICK_LINE ? 0.6 : 0.4}"`))),
     g("Waende", d.walls.map((p) => path(p, `fill="${INK}" stroke="${INK}" stroke-width="0.3"`))),
     g("Raeume-Text", d.rooms.map(label)),
-    g("Legende", legend(d.flats, x0 + LEGEND_TOP, y1 + LEGEND_TOP, w - 2 * LEGEND_TOP)),
+    g("Legende", legend(d.flats, x0 + LEGEND_TOP, y1 + LEGEND_TOP, cols)),
   ];
   const svg = `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${n(w * PT_TO_MM)}mm" height="${n(h * PT_TO_MM)}mm" viewBox="${n(x0)} ${n(y0)} ${n(w)} ${n(h)}">

@@ -68,6 +68,23 @@ describe("drawSvg", () => {
   });
 });
 
+describe("drawSvg legend on narrow plans", () => {
+  const fl = (id: string): Flat => ({ id, color: "#d9e6f6", rooms: 2.5, m2: 50, regions: [] });
+  it.each([500, 700, 1000])("keeps every legend swatch inside the viewBox at %i pt wide", (w) => {
+    const { svg } = drawSvg({
+      box: [0, 0, w, 300], scale: 50, floors: [], slabs: [], stairs: [], furniture: [], fittings: [], openings: [], walls: [],
+      rooms: [], outdoor: [], flats: [fl("1"), fl("2"), fl("3")],
+    });
+    const [vx, vy, vw, vh] = /viewBox="([^"]+)"/.exec(svg)![1].split(" ").map(Number);
+    const swatches = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="(\d+)" height="(\d+)" rx="3"/g)].map((m) => m.slice(1).map(Number));
+    expect(swatches).toHaveLength(3);
+    for (const [x, y, sw, sh] of swatches) {
+      expect(y + sh).toBeLessThanOrEqual(vy + vh);
+      expect(x + sw).toBeLessThanOrEqual(vx + vw);
+    }
+  });
+});
+
 describe("areaCheck", () => {
   /** Regions 1, 2, … with the given measured m² (geometry is not used by the check). */
   const mapOf = (m2: number[]): RoomMap => {
