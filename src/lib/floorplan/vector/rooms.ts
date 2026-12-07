@@ -285,16 +285,20 @@ export function findRooms(r: Roles, W: number, H: number, mPerPt: number, cv: Ca
   return { W, H, lab, regions, inside, cut };
 }
 
+/** The region at a point (rounded to its pixel): its id, -1 on walls and lines, `off` (default -1) off the raster. */
+export function regionAt(map: RoomMap, [x, y]: Pt, off = -1): number {
+  const X = Math.round(x), Y = Math.round(y);
+  return X < 0 || Y < 0 || X >= map.W || Y >= map.H ? off : map.lab[Y * map.W + X];
+}
+
+/** Off the raster, for `regionAt`: neither a wall nor a region. */
+const OFF = -2;
+
 /** Head-layer paths (where the architect drew the stairs) with every point on a wall or in the building and one in a room. */
 export function stairsFromHead(head: VPath[], map: RoomMap): VPath[] {
-  const { W, H, lab, inside } = map;
-  const at = (p: Pt): number | null => {
-    const x = Math.round(p[0]), y = Math.round(p[1]);
-    return x < 0 || y < 0 || x >= W || y >= H ? null : lab[y * W + x];
-  };
   return head.filter((p) => {
     if (p.pts.length === 0) return false;
-    const ks = p.pts.map(at);
-    return ks.every((k) => k !== null && (k === -1 || inside(k))) && ks.some((k) => k !== null && inside(k));
+    const ks = p.pts.map((q) => regionAt(map, q, OFF));
+    return ks.every((k) => k === -1 || map.inside(k)) && ks.some((k) => map.inside(k));
   });
 }

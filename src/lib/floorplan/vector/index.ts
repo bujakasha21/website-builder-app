@@ -1,12 +1,14 @@
 import { extractPage } from "./extract";
 import { flatsOf, type Flat } from "./flats";
+import { boxOf, type Box } from "./geom";
+import { OUTDOOR } from "./names";
 import { isCad, scaleOf, sortRoles, type Roles } from "./roles";
-import { findRooms, stairsFromHead, type CanvasFactory, type Path2DCtor, type RoomMap } from "./rooms";
+import { findRooms, regionAt, stairsFromHead, type CanvasFactory, type Path2DCtor, type RoomMap } from "./rooms";
 import { assignStamps, hobsOf, inkOf, placeStamps, readStamps, sanitaryRooms, type Stamp } from "./stamps";
 import { drawSvg, type Floor, type RoomLabel } from "./svg";
 import type { Pt, VPath, VText } from "./types";
 
-export type { Flat } from "./flats";
+export { legendText, type Flat } from "./flats";
 
 export type CleanPlan = {
   svg: string;
@@ -48,24 +50,9 @@ const SURVEY_MARK_M = 0.18;
 const SCALES = [10, 20, 25, 50, 100, 200, 250, 500];
 const SCALE_GUESS = 50;
 
-const OUTDOOR = /^(balkon|loggia|terrasse|sitzplatz)$/i;
-
 const mPerPtOf = (scale: number) => (scale * 0.0254) / 72;
 const tick = () => new Promise<void>((r) => setTimeout(r));
 const fmt = (v: number) => v.toFixed(1);
-
-type Box = [number, number, number, number];
-function boxOf(paths: VPath[]): Box | null {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const p of paths)
-    for (const [x, y] of p.pts) {
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x);
-      y1 = Math.max(y1, y);
-    }
-  return x0 <= x1 ? [x0, y0, x1, y1] : null;
-}
 
 /** Scale from the printed areas: rooms measured at 1:50 against the areas of the stamps printed in them, snapped to a usual scale. */
 function scaleFromAreas(r: Roles, texts: VText[], W: number, H: number, cv: CanvasFactory, P: Path2DCtor): number | null {
@@ -82,10 +69,7 @@ function scaleFromAreas(r: Roles, texts: VText[], W: number, H: number, cv: Canv
 
 /** A furniture point in region `id` (the dining table of an Essen): the furniture's centre there, or its point nearest that centre. */
 function furnitureCentreOf(furniture: VPath[], map: RoomMap): (id: number) => Pt | null {
-  const at = ([x, y]: Pt) => {
-    const X = Math.round(x), Y = Math.round(y);
-    return X < 0 || Y < 0 || X >= map.W || Y >= map.H ? -1 : map.lab[Y * map.W + X];
-  };
+  const at = (p: Pt) => regionAt(map, p);
   return (id) => {
     const pts = furniture.flatMap((p) => p.pts).filter((p) => at(p) === id);
     if (!pts.length) return null;
@@ -110,9 +94,7 @@ export function areaCheck(stamps: Stamp[], map: RoomMap, flats: Flat[]): { measu
   const warnings: string[] = [];
   for (const f of flats) {
     const m = f.regions.reduce((a, id) => a + map.regions[id].m2, 0);
-    const printed = stamps
-      .filter((s) => s.num !== null && s.num.split(".")[0] === f.id && s.area !== null && !OUTDOOR.test(s.name.trim()))
-      .reduce((a, s) => a + s.area!, 0);
+    const printed = f.m2;
     if (!f.regions.length || printed <= 0) continue;
     const off = (m - printed) / printed;
     if (Math.abs(off) > FLAT_TOLERANCE)
@@ -187,7 +169,7 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   const surveyMark = (p: VPath) => {
     const b = boxOf([p]);
     if (!p.curve || b === null || Math.max(b[2] - b[0], b[3] - b[1]) * mPerPt > SURVEY_MARK_M) return false;
-    const k = map.lab[Math.round((b[1] + b[3]) / 2) * map.W + Math.round((b[0] + b[2]) / 2)];
+    const k = regionAt(map, [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]);
     return k >= 0 && !map.inside(k);
   };
   const parts = {

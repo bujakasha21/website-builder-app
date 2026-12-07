@@ -1,3 +1,4 @@
+import { bboxOf } from "./geom";
 import type { Pt, VPath, VText, VectorPage } from "./types";
 
 export type Role = "wall" | "fitting" | "furniture" | "floor" | "head" | "drop";
@@ -27,17 +28,6 @@ export type Roles = {
   hatch: number;
 };
 
-type Box = [number, number, number, number];
-const bboxOf = (pts: Pt[]): Box => {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const [x, y] of pts) {
-    if (x < x0) x0 = x;
-    if (y < y0) y0 = y;
-    if (x > x1) x1 = x;
-    if (y > y1) y1 = y;
-  }
-  return [x0, y0, x1, y1];
-};
 const inPoly = (pt: Pt, poly: Pt[]): boolean => {
   let c = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {

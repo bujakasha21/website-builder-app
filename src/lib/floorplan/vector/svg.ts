@@ -8,7 +8,6 @@ const INK = "#2b2b2b";
 const LINE = "#555";
 const SOFT = "#b5b5b5";
 const SLAB = "#ebebeb";
-const SHARED = "#ececec";
 const WHITE = "#ffffff";
 const FONT = "Avenir Next, Avenir, Helvetica Neue, sans-serif";
 

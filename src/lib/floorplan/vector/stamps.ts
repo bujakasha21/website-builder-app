@@ -1,4 +1,6 @@
-import type { CanvasFactory, Path2DCtor, RoomMap } from "./rooms";
+import { bboxOf } from "./geom";
+import { BATH, HALL, KITCHEN, LIVING, NAME, OUTDOOR, flatOf } from "./names";
+import { regionAt, type CanvasFactory, type Path2DCtor, type RoomMap } from "./rooms";
 import type { Pt, VPath, VText } from "./types";
 
 /**
@@ -8,7 +10,6 @@ import type { Pt, VPath, VText } from "./types";
  */
 export type Stamp = { name: string; num: string | null; area: number | null; x: number; y: number; region: number | null; inside: boolean };
 
-const NAME = /^(Zimmer|Schlafzimmer|Kinderzimmer|Küche|Kochen|Essen|Wohnen|Wohnen \/ Essen|Wohnzimmer|Gang|Korridor|Entrée|Diele|Flur|Wc\/Du|WC|Du\/WC|Bad|Dusche|Reduit|Abstellraum|Balkon|Loggia|Terrasse|Sitzplatz|Büro|Arbeiten)$/i;
 const NUM = /^\d{1,2}\.\d{1,2}$/;
 const AREA = /^\d+([.,]\d+)?\s*m(²|2)?$/i;
 /** Room numbers are printed at least this large (pt); smaller numbers are heights and dimensions. */
@@ -18,12 +19,6 @@ const NEAR_RIGHT = 80;
 const NEAR_BELOW = 40;
 const NEAR_LEFT = 10;
 
-const BATH = /wc|du|bad|dusche/i;
-const KITCHEN = /küche|kochen/i;
-const LIVING = /essen|wohnen|wohnzimmer/i;
-const HALL = /gang|korridor|entr|diele|flur/i;
-/** Outdoor spaces: printed outside the rooms they stay unassigned, at their printed spot. */
-const OUTDOOR = /^(balkon|loggia|terrasse|sitzplatz)$/i;
 /** Bath stamps only go to rooms smaller than this (m²). */
 const BATH_MAX_M2 = 9;
 
@@ -77,13 +72,6 @@ const HALL_STEP = 4;
 /** Strokes of the ink raster (px). */
 const INK_STROKE = 3;
 
-const flatOf = (s: Stamp): string | null => (s.num ? s.num.split(".")[0] : null);
-
-function regionAt(map: RoomMap, [x, y]: Pt): number {
-  const X = Math.round(x), Y = Math.round(y);
-  return X < 0 || Y < 0 || X >= map.W || Y >= map.H ? -1 : map.lab[Y * map.W + X];
-}
-
 /** Room stamps from the plan's text: a room name with its number and printed area below it. */
 export function readStamps(texts: VText[]): Stamp[] {
   const out: Stamp[] = [];
@@ -111,13 +99,7 @@ export function hobsOf(fittings: VPath[], mPerPt: number): Pt[] {
     if (!p.curve || p.pts.length < 4) continue;
     const a = p.pts[0], b = p.pts[p.pts.length - 1];
     if (!/z\s*$/i.test(p.d) && Math.hypot(a[0] - b[0], a[1] - b[1]) * mPerPt > CLOSED_GAP_M) continue;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const [x, y] of p.pts) {
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x);
-      y1 = Math.max(y1, y);
-    }
+    const [x0, y0, x1, y1] = bboxOf(p.pts);
     const w = (x1 - x0) * mPerPt;
     if (w < HOB_RING_MIN_M || w > HOB_RING_MAX_M) continue;
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;

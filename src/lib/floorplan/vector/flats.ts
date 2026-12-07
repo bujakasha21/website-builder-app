@@ -1,4 +1,5 @@
-import type { RoomMap } from "./rooms";
+import { BEDROOM, KITCHEN, LIVING, OUTDOOR, flatOf } from "./names";
+import { regionAt, type RoomMap } from "./rooms";
 import type { Stamp } from "./stamps";
 import type { Pt } from "./types";
 
@@ -16,11 +17,6 @@ const GRAZE_M = 0.3;
 /** Pixel step of the contact scan along a room's edge (px). */
 const SCAN_STEP = 2;
 
-const OUTDOOR = /^(balkon|loggia|terrasse|sitzplatz)$/i;
-const KITCHEN = /küche|kochen/i;
-const BEDROOM = /^(schlaf|kinder)?zimmer$/i;
-const LIVING = /essen|wohnen|wohnzimmer/i;
-
 /** Swiss room count: every Zimmer, one for a living area (Wohnen / Essen / Wohnzimmer together), half for the kitchen. */
 export function swissRooms(names: string[], hasKitchen: boolean): number {
   const zi = names.filter((n) => BEDROOM.test(n.trim())).length;
@@ -33,8 +29,6 @@ export function legendText(f: Flat): string {
   const zi = Number.isInteger(f.rooms) ? String(f.rooms) : f.rooms.toFixed(1);
   return `Wohnung ${f.id} · ${zi} Zi · ${f.m2.toFixed(1)} m²`;
 }
-
-const flatOf = (s: Stamp): string | null => (s.num === null ? null : s.num.split(".")[0]);
 
 type Contact = { open: number; wall: number };
 
@@ -130,7 +124,11 @@ function decide(
       if (seen.has(u)) continue;
       const g = [u];
       seen.add(u);
-      for (let i = 0; i < g.length; i++) for (const v of undecided) if (!seen.has(v) && link(g[i], v)) (seen.add(v), g.push(v));
+      for (let i = 0; i < g.length; i++) for (const v of undecided)
+          if (!seen.has(v) && link(g[i], v)) {
+            seen.add(v);
+            g.push(v);
+          }
       groups.push(g);
     }
     let any = false;
@@ -181,8 +179,8 @@ export function flatsOf(
   for (const id of decide(noDoor, contacts, assigned, regionFlat, (k) => k.wall, GRAZE_M)) regionFlat[id] = "shared";
 
   const hobRegions = new Set<number>();
-  for (const [x, y] of hobs) {
-    const id = map.lab[Math.round(y) * map.W + Math.round(x)];
+  for (const h of hobs) {
+    const id = regionAt(map, h);
     if (id >= 0) hobRegions.add(id);
   }
 

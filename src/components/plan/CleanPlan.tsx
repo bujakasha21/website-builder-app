@@ -1,8 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element -- Blob and data URLs, made in the browser: next/image has nothing to optimise */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CleanPlan as Plan } from "@/lib/floorplan/vector";
-import { legendText } from "@/lib/floorplan/vector/flats";
+import { legendText, type CleanPlan as Plan } from "@/lib/floorplan/vector";
 import { sheetPlacement, viewBoxOf } from "./cleanPlanSheet";
 
 /** zoom range and the step of the buttons; the picture can always be dragged a little, but never out of sight */

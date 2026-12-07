@@ -92,29 +92,35 @@ describe("areaCheck", () => {
     return { W: 1, H: 1, lab: new Int32Array(1), regions, inside: (id) => id >= 1 && id < regions.length };
   };
   const st = (name: string, num: string, area: number, region: number | null): Stamp => ({ name, num, area, x: 0, y: 0, region, inside: true });
-  const flat = (id: string, regions: number[]): Flat => ({ id, color: "#d9e6f6", rooms: 1, m2: 0, regions });
+  /** `m2`: the flat's printed m² (its indoor stamps), as `flatsOf` sums it. */
+  const flat = (id: string, regions: number[], m2: number): Flat => ({ id, color: "#d9e6f6", rooms: 1, m2, regions });
 
   it("warns when a single-stamp room measures 20 % over printed", () => {
     // room 1: 12 measured vs 10 printed (+20 %); flat total 12 + 40 = 52 vs 50 (+4 %)
     const { warnings, measured } = areaCheck(
-      [st("Zimmer", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([12, 40]), [flat("21", [1, 2])],
+      [st("Zimmer", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([12, 40]), [flat("21", [1, 2], 50)],
     );
     expect(warnings).toEqual(["21.1 Zimmer: measured 12.0 m², printed 10.0 m² (+20 %)"]);
     expect(measured.get(1)).toBe(12);
   });
   it("does not warn when a single-stamp room measures 20 % under printed", () => {
     // room 1: 8 vs 10 (-20 %); flat total 8 + 40 = 48 vs 50 (-4 %)
-    const { warnings } = areaCheck([st("Wc/Du", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([8, 40]), [flat("21", [1, 2])]);
+    const { warnings } = areaCheck([st("Wc/Du", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([8, 40]), [flat("21", [1, 2], 50)]);
     expect(warnings).toEqual([]);
   });
   it("warns when a single-stamp room measures more than 25 % under printed", () => {
-    const { warnings } = areaCheck([st("Wc/Du", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([7, 43]), [flat("21", [1, 2])]);
+    const { warnings } = areaCheck([st("Wc/Du", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([7, 43]), [flat("21", [1, 2], 50)]);
     expect(warnings).toEqual(["21.1 Wc/Du: measured 7.0 m², printed 10.0 m² (-30 %)"]);
+  });
+  it("takes the flat's printed m² from the flat, not from its own sum of the stamps", () => {
+    // stamps 10 + 40 = 50, the flat says 40: measured 12 + 40 = 52 is +30 % of 40
+    const { warnings } = areaCheck([st("Zimmer", "21.1", 10, 1), st("Zimmer", "21.2", 40, 2)], mapOf([11, 41]), [flat("21", [1, 2], 40)]);
+    expect(warnings).toEqual(["Wohnung 21: measured 52.0 m², printed 40.0 m² (+30 %)"]);
   });
   it("warns when a flat measures 20 % under printed, and checks open plans only through their flat", () => {
     // region 1 holds two stamps (open plan, 16 vs 20 printed = -20 %, no room warning); flat: 16 + 40 = 56 vs 70 (-20 %)
     const stamps = [st("Küche", "22.1", 8, 1), st("Essen", "22.2", 12, 1), st("Zimmer", "22.3", 50, 2), st("Balkon", "22.4", 9, null)];
-    const { warnings, measured } = areaCheck(stamps, mapOf([16, 40]), [flat("22", [1, 2])]);
+    const { warnings, measured } = areaCheck(stamps, mapOf([16, 40]), [flat("22", [1, 2], 70)]);
     // room 2 at -20 % is within the room bound; the outdoor Balkon does not count in the flat's printed m²
     expect(warnings).toEqual(["Wohnung 22: measured 56.0 m², printed 70.0 m² (-20 %)"]);
     expect(measured.get(1)).toBe(16);

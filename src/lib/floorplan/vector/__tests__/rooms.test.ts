@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractPage } from "../extract";
 import { scaleOf, sortRoles, type Roles } from "../roles";
-import { findRooms, stairsFromHead, type CanvasFactory, type Path2DCtor, type RoomMap } from "../rooms";
+import { findRooms, regionAt, stairsFromHead, type CanvasFactory, type Path2DCtor, type RoomMap } from "../rooms";
 import type { Pt, VPath } from "../types";
 
 let napi: typeof import("@napi-rs/canvas") | null = null;
@@ -129,6 +129,17 @@ describe.skipIf(!napi)("findRooms", () => {
     const leaf = findRooms(twoRooms(0.5, true), 255, 130, 2 * M_PER_PT_50, cv, P());
     expect(rooms(leaf)).toHaveLength(2);
     for (const g of leaf.regions) expect(g.m2).toBeGreaterThan(1.5);
+  });
+});
+
+describe("regionAt", () => {
+  const m: RoomMap = { W: 3, H: 2, lab: Int32Array.from([0, -1, 1, 0, 1, 1]), regions: [], inside: (id) => id === 1 };
+  it("reads the region at a rounded point, and `off` (default -1) off the raster", () => {
+    expect(regionAt(m, [2.2, 0.4])).toBe(1);
+    expect(regionAt(m, [1, 0])).toBe(-1);
+    expect(regionAt(m, [3, 0])).toBe(-1);
+    expect(regionAt(m, [-1, 1], -2)).toBe(-2);
+    expect(regionAt(m, [1, 1.6], -2)).toBe(-2);
   });
 });
 
