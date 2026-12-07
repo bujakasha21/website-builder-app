@@ -10,7 +10,7 @@ export type Stamp = { name: string; num: string | null; area: number | null; x: 
 
 const NAME = /^(Zimmer|Schlafzimmer|Kinderzimmer|Küche|Kochen|Essen|Wohnen|Wohnen \/ Essen|Wohnzimmer|Gang|Korridor|Entrée|Diele|Flur|Wc\/Du|WC|Du\/WC|Bad|Dusche|Reduit|Abstellraum|Balkon|Loggia|Terrasse|Sitzplatz|Büro|Arbeiten)$/i;
 const NUM = /^\d{1,2}\.\d{1,2}$/;
-const AREA = /^\d+([.,]\d+)?\s*m$/;
+const AREA = /^\d+([.,]\d+)?\s*m(²|2)?$/i;
 /** Room numbers are printed at least this large (pt); smaller numbers are heights and dimensions. */
 const NUM_MIN_SIZE = 10;
 /** Number and area lie below the name, up to this far right of its start and below it (pt); a little left as well. */
@@ -22,8 +22,22 @@ const BATH = /wc|du|bad|dusche/i;
 const KITCHEN = /küche|kochen/i;
 const LIVING = /essen|wohnen|wohnzimmer/i;
 const HALL = /gang|korridor|entr|diele|flur/i;
+/** Outdoor spaces: printed outside the rooms they stay unassigned, at their printed spot. */
+const OUTDOOR = /^(balkon|loggia|terrasse|sitzplatz)$/i;
 /** Bath stamps only go to rooms smaller than this (m²). */
 const BATH_MAX_M2 = 9;
+
+/**
+ * Sanitary fittings (WC bowl, round basin): a connected outline of fitting segments, rounded – at least
+ * `ROUND_CHORDS` chords off the axes (Archicad explodes the bowl into short chords) or a curve path – and
+ * `SANITARY_MIN_M`–`SANITARY_MAX_M` on both sides. Segment ends closer than `JOIN_M` are joined.
+ */
+const SANITARY_MIN_M = 0.3;
+const SANITARY_MAX_M = 0.8;
+const ROUND_CHORDS = 6;
+/** A chord is off the axes when its shorter side is more than this share of its longer side. */
+const OFF_AXIS = 0.1;
+const JOIN_M = 0.005;
 
 /** A hob ring is a closed curve this wide (m); a hob is at least `HOB_RINGS` rings this close to each other (m). */
 const HOB_RING_MIN_M = 0.12;
@@ -54,6 +68,8 @@ const LABEL_GAP_X = 8;
 const LABEL_GAP_Y = 6;
 /** From the point a label should sit around to its box's top-left (pt). */
 const AROUND: Pt = [20, 14];
+/** The name's baseline lies this far below the label box's top (pt): a printed stamp's box starts this far above it. */
+const NAME_BASELINE = 8;
 /** A kitchen label sits below and a little left of the hob (pt). */
 const BELOW_HOB: Pt = [-10, 30];
 /** Step when looking for the hall stamp's point nearest the entrance (px). */
@@ -117,14 +133,60 @@ export function hobsOf(fittings: VPath[], mPerPt: number): Pt[] {
   return clusters.filter((c) => c.n >= HOB_RINGS).map((c): Pt => [c.x, c.y]);
 }
 
+/** Rooms (region ids, no hob in them) holding a sanitary fitting: a WC bowl or round basin among the fittings. */
+export function sanitaryRooms(fittings: VPath[], map: RoomMap, hobs: Pt[], mPerPt: number): Set<number> {
+  const hobRooms = new Set(hobs.map((h) => regionAt(map, h)));
+  // join the fittings' segments into connected outlines (union–find over snapped segment ends)
+  type Seg = { a: Pt; b: Pt; curve: boolean };
+  const segs: Seg[] = [];
+  for (const p of fittings) for (let i = 1; i < p.pts.length; i++) segs.push({ a: p.pts[i - 1], b: p.pts[i], curve: p.curve });
+  const up = segs.map((_, i) => i);
+  const root = (i: number): number => {
+    while (up[i] !== i) i = up[i] = up[up[i]];
+    return i;
+  };
+  const cell = JOIN_M / mPerPt;
+  const firstAt = new Map<string, number>();
+  segs.forEach((g, i) => {
+    for (const [x, y] of [g.a, g.b]) {
+      const k = `${Math.round(x / cell)},${Math.round(y / cell)}`;
+      const j = firstAt.get(k);
+      if (j === undefined) firstAt.set(k, i);
+      else up[root(i)] = root(j);
+    }
+  });
+  const shapes = new Map<number, { box: [number, number, number, number]; chords: number; curve: boolean }>();
+  segs.forEach((g, i) => {
+    const k = root(i);
+    const sh = shapes.get(k) ?? { box: [Infinity, Infinity, -Infinity, -Infinity], chords: 0, curve: false };
+    shapes.set(k, sh);
+    for (const [x, y] of [g.a, g.b]) {
+      sh.box = [Math.min(sh.box[0], x), Math.min(sh.box[1], y), Math.max(sh.box[2], x), Math.max(sh.box[3], y)];
+    }
+    const dx = Math.abs(g.b[0] - g.a[0]), dy = Math.abs(g.b[1] - g.a[1]);
+    if (Math.min(dx, dy) > OFF_AXIS * Math.max(dx, dy)) sh.chords++;
+    sh.curve ||= g.curve;
+  });
+  const out = new Set<number>();
+  for (const { box: [x0, y0, x1, y1], chords, curve } of shapes.values()) {
+    const w = (x1 - x0) * mPerPt, h = (y1 - y0) * mPerPt;
+    if (w < SANITARY_MIN_M || h < SANITARY_MIN_M || w > SANITARY_MAX_M || h > SANITARY_MAX_M) continue;
+    if (!curve && chords < ROUND_CHORDS) continue;
+    const id = regionAt(map, [(x0 + x1) / 2, (y0 + y1) / 2]);
+    if (map.inside(id) && !hobRooms.has(id)) out.add(id);
+  }
+  return out;
+}
+
 /**
  * The room of each stamp. A stamp printed in a room is that room's. Stamps printed outside the plan
  * (the architect's row for open-plan zones) go – baths first, then kitchens, then the rest, each in reading
  * order – to the nearest room (by its centre) without a stamp printed in it that is: for a bath, smaller than
- * 9 m² with no bath stamp yet and no hob; for a kitchen, one with a hob; for any other, one already holding a
- * non-bath stamp of the same flat. No such room → `region: null`.
+ * 9 m² with no bath stamp yet and no hob (and, when `sanitary` is given, in it); for a kitchen, one with a hob;
+ * for any other, one already holding a non-bath stamp of the same flat. Outdoor stamps (Balkon, Loggia,
+ * Terrasse, Sitzplatz) printed outside a room are never assigned. No such room → `region: null`.
  */
-export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[]): Stamp[] {
+export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary?: Set<number>): Stamp[] {
   const out = stamps.map((s): Stamp => ({ ...s, region: null, inside: false }));
   for (const s of out) {
     const id = regionAt(map, [s.x + ANCHOR[0], s.y + ANCHOR[1]]);
@@ -139,9 +201,10 @@ export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[]): Stamp[]
   const held = (id: number) => out.filter((t) => t.region === id);
   const order = (s: Stamp) => (BATH.test(s.name) ? 0 : KITCHEN.test(s.name) ? 1 : 2);
 
-  for (const s of out.filter((s) => !s.inside).sort((a, b) => order(a) - order(b))) {
+  for (const s of out.filter((s) => !s.inside && !OUTDOOR.test(s.name)).sort((a, b) => order(a) - order(b))) {
     const fits = BATH.test(s.name)
-      ? (id: number, m2: number) => m2 < BATH_MAX_M2 && !hobRooms.has(id) && !held(id).some((t) => BATH.test(t.name))
+      ? (id: number, m2: number) =>
+          m2 < BATH_MAX_M2 && !hobRooms.has(id) && (!sanitary || sanitary.has(id)) && !held(id).some((t) => BATH.test(t.name))
       : KITCHEN.test(s.name)
         ? (id: number) => hobRooms.has(id)
         : (id: number) => held(id).some((t) => !BATH.test(t.name) && flatOf(t) === flatOf(s));
@@ -184,7 +247,8 @@ const labelWidth = (s: Stamp): number => Math.round(Math.max(s.name.length * LAB
  * other labels, with as little ink (`inkOf`) under it as possible, near its target. Stamps printed in their room
  * aim at where they were (and are placed first); outside ones aim at the hob (kitchen), the furniture's centre
  * (Essen / Wohnen), the room's point nearest the largest room without a stamp – the entrance from the stair hall
- * (Gang, Korridor, Entrée, Diele) – or the room's centre. Unassigned stamps are returned unchanged.
+ * (Gang, Korridor, Entrée, Diele) – or the room's centre. Outdoor stamps outside the rooms (Balkon, Loggia, Terrasse,
+ * Sitzplatz) keep their printed spot as a label box (top-left); other unassigned stamps are returned unchanged.
  */
 export function placeStamps(
   stamps: Stamp[],
@@ -204,7 +268,7 @@ export function placeStamps(
   const around = (p: Pt): Pt => [p[0] - AROUND[0], p[1] - AROUND[1]];
   const targetOf = (s: Stamp, id: number): Pt => {
     const g = regions[id];
-    if (s.inside) return [s.x, s.y];
+    if (s.inside) return [s.x, s.y - NAME_BASELINE];
     if (KITCHEN.test(s.name)) {
       const h = hobs.find((h) => regionAt(map, h) === id);
       if (h) return [h[0] + BELOW_HOB[0], h[1] + BELOW_HOB[1]];
@@ -225,6 +289,12 @@ export function placeStamps(
   const placed: [number, number, number, number][] = [];
   const free = (x: number, y: number, tw: number) =>
     !placed.some((p) => x < p[2] + LABEL_GAP_X && x + tw > p[0] - LABEL_GAP_X && y < p[3] + LABEL_GAP_Y && y + LABEL_H > p[1] - LABEL_GAP_Y);
+  for (const s of out) {
+    if (s.region !== null || s.inside || !OUTDOOR.test(s.name)) continue;
+    s.x = Math.round(s.x);
+    s.y = Math.round(s.y - NAME_BASELINE);
+    placed.push([s.x, s.y, s.x + labelWidth(s), s.y + LABEL_H]);
+  }
   const todo = out.filter((s) => s.region !== null).sort((a, b) => Number(b.inside) - Number(a.inside));
   for (const s of todo) {
     const id = s.region!, box = regions[id].box;

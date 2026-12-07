@@ -4,7 +4,7 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { extractPage } from "../extract";
 import { scaleOf, sortRoles } from "../roles";
 import { findRooms, type CanvasFactory, type Path2DCtor, type Region, type RoomMap } from "../rooms";
-import { assignStamps, hobsOf, inkOf, placeStamps, readStamps, type Stamp } from "../stamps";
+import { assignStamps, hobsOf, inkOf, placeStamps, readStamps, sanitaryRooms, type Stamp } from "../stamps";
 import type { Pt, VPath, VText } from "../types";
 
 let napi: typeof import("@napi-rs/canvas") | null = null;
@@ -48,6 +48,27 @@ function circle(cx: number, cy: number, dm: number): VPath {
   };
 }
 
+/** A fitting outline exploded into 2-point segments, as Archicad draws it. */
+const segs = (pts: Pt[]): VPath[] =>
+  pts.slice(1).map((b, i): VPath => {
+    const a = pts[i];
+    return {
+      layer: "255 Plangrafiken", d: `M${a.join(" ")}L${b.join(" ")}`, pts: [a, b],
+      stroke: "#a90504", fill: null, eo: false, lw: 0.1, alpha: 1, curve: false,
+    };
+  });
+/** An oval of w × h metres at the 1:50 scale in 16 chords (a WC bowl at 0.40 × 0.56). */
+const oval = (cx: number, cy: number, w: number, h: number): VPath[] =>
+  segs(Array.from({ length: 17 }, (_, i): Pt => [
+    cx + (w / M_PER_PT_50 / 2) * Math.cos((i * Math.PI) / 8),
+    cy + (h / M_PER_PT_50 / 2) * Math.sin((i * Math.PI) / 8),
+  ]));
+/** A w × h metre rectangle (a washing machine at 0.6 × 0.6). */
+const oblong = (cx: number, cy: number, w: number, h: number): VPath[] => {
+  const x0 = cx - w / M_PER_PT_50 / 2, x1 = cx + w / M_PER_PT_50 / 2, y0 = cy - h / M_PER_PT_50 / 2, y1 = cy + h / M_PER_PT_50 / 2;
+  return segs([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]);
+};
+
 describe("readStamps", () => {
   it("reads name, number and area of a stamp laid out like the plan", () => {
     const texts = [
@@ -78,6 +99,17 @@ describe("readStamps", () => {
   });
 });
 
+describe("readStamps units", () => {
+  it("reads areas with the unit in one item: m², m2, M", () => {
+    const texts = [
+      txt("Zimmer", 0, 0), txt("16.6 m²", 30, 25, 8),
+      txt("Küche", 200, 0), txt("16,60 m2", 230, 25, 8),
+      txt("Bad", 400, 0), txt("16.6 M", 430, 25, 8),
+    ];
+    expect(readStamps(texts).map((s) => s.area)).toEqual([16.6, 16.6, 16.6]);
+  });
+});
+
 describe("hobsOf", () => {
   it("finds four small circles in a cluster as one hob at their centre", () => {
     const d = 0.25 / M_PER_PT_50; // 25 cm apart
@@ -98,6 +130,30 @@ describe("hobsOf", () => {
       return { ...c, pts: c.pts.slice(0, 7) };
     });
     expect(hobsOf([...two, ...small, ...far, ...open], M_PER_PT_50)).toEqual([]);
+  });
+});
+
+describe("sanitaryRooms", () => {
+  // three small rooms: a washing machine and a large oval table in 1, a WC bowl in 2, a bowl in the hob room 3
+  const three = () => mapOf(480, 220, [
+    { box: [20, 80, 139, 179], m2: 5 }, { box: [170, 80, 289, 179], m2: 5 }, { box: [320, 80, 439, 179], m2: 5 },
+  ]);
+  const fittings = [
+    ...oblong(60, 130, 0.6, 0.6), ...oval(110, 130, 1, 1.2),
+    ...oval(230, 130, 0.4, 0.56),
+    ...oval(380, 140, 0.4, 0.56),
+  ];
+  const hobs: Pt[] = [[400, 95]];
+
+  it("finds the rooms with a WC bowl or basin and no hob", () => {
+    expect(sanitaryRooms(fittings, three(), hobs, M_PER_PT_50)).toEqual(new Set([2]));
+  });
+
+  it("lets a farther room with fittings win a bath stamp over a nearer one without", () => {
+    const m = three();
+    const wc = [stamp("Wc/Du", 40, 30)];
+    expect(assignStamps(wc, m, hobs, sanitaryRooms(fittings, m, hobs, M_PER_PT_50))[0].region).toBe(2);
+    expect(assignStamps(wc, m, hobs)[0].region).toBe(1); // without the set: as before
   });
 });
 
@@ -175,6 +231,20 @@ describe("assignStamps", () => {
     expect(out.map((s) => s.region)).toEqual([1, 2, 2, 3, null]);
   });
 
+  it("leaves an outdoor stamp printed outside the building out, next to the flat's Essen room too", () => {
+    const m = two();
+    const hobs: Pt[] = [[230, 130]];
+    const out = assignStamps(
+      [stamp("Küche", 190, 30, { num: "23.2" }), stamp("Essen", 200, 30, { num: "23.3" }), stamp("Balkon", 300.4, 130.3, { num: "23.8" })],
+      m,
+      hobs,
+    );
+    expect(out.map((s) => s.region)).toEqual([2, 2, null]);
+    // placed: it keeps its printed spot, as a label box whose name baseline is the printed one
+    const placed = placeStamps(out, m, new Uint8Array(m.W * m.H), () => null, hobs);
+    expect(placed[2]).toEqual({ ...out[2], x: 300, y: 122 });
+  });
+
   it("leaves a stamp with nowhere to go unassigned", () => {
     const m = mapOf(320, 220, [{ box: [20, 80, 139, 179], m2: 12 }]);
     expect(assignStamps([stamp("Wc/Du", 40, 30), stamp("Küche", 40, 30)], m, []).map((s) => s.region)).toEqual([null, null]);
@@ -196,7 +266,7 @@ describe("placeStamps", () => {
     const m = room();
     const [s] = placeStamps([stamp("Zimmer", 100.37, 90.81, { region: 1, inside: true })], m, noInk(m), none, []);
     expect(Number.isInteger(s.x) && Number.isInteger(s.y)).toBe(true);
-    expect(Math.hypot(s.x - 100.37, s.y - 90.81)).toBeLessThan(3);
+    expect(Math.hypot(s.x - 100.37, s.y - (90.81 - 8))).toBeLessThan(3); // the box's top is 8 pt above the baseline
     expect(clear(m, s)).toBe(true);
   });
 
@@ -252,7 +322,7 @@ describe("placeStamps", () => {
     expect(out.map((s) => s.inside)).toEqual([false, false, true]);
     expect(a).toEqual(stamp("Zimmer", 0, 0, { region: 1 }));
     // the stamp found in its room is placed first and keeps its spot
-    expect(Math.hypot(out[2].x - 100, out[2].y - 90)).toBeLessThan(3);
+    expect(Math.hypot(out[2].x - 100, out[2].y - 82)).toBeLessThan(3);
   });
 });
 
@@ -284,7 +354,13 @@ describe.skipIf(!napi || !existsSync(FIX))("stamps on the Archicad plan", () => 
     expect(read).toHaveLength(16);
     expect(read.every((s) => s.num !== null && s.area !== null)).toBe(true);
 
-    const assigned = assignStamps(read, m, hobs);
+    const sanitary = sanitaryRooms(r.fittings, m, hobs, mPerPt);
+    const laundry = m.lab[667 * m.W + 1652]; // the WM/TM room of flat 22
+    expect(m.regions[laundry].m2).toBeGreaterThan(5.4);
+    expect(m.regions[laundry].m2).toBeLessThan(5.8);
+    expect(sanitary.has(laundry)).toBe(false);
+
+    const assigned = assignStamps(read, m, hobs, sanitary);
     const by = (num: string) => assigned.find((s) => s.num === num)!;
     for (const s of assigned) expect(s.region, `${s.num} ${s.name}`).not.toBeNull();
     const [w21, w23, w22] = [by("21.1"), by("23.1"), by("22.2")];
@@ -296,6 +372,7 @@ describe.skipIf(!napi || !existsSync(FIX))("stamps on the Archicad plan", () => 
     }
     expect(m.regions[w22.region!].m2).toBeGreaterThan(4.5);
     expect(m.regions[w22.region!].m2).toBeLessThan(4.75);
+    for (const w of [w21, w23, w22]) expect(sanitary.has(w.region!), w.num!).toBe(true);
 
     const furnitureCentre = (id: number): Pt | null => {
       const f = r.furniture.flatMap((q) => q.pts).filter(([x, y]) => m.lab[Math.round(y) * m.W + Math.round(x)] === id);
