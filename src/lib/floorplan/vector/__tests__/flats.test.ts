@@ -1,0 +1,117 @@
+import { existsSync, readFileSync } from "fs";
+import { describe, expect, it } from "vitest";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
+import { extractPage } from "../extract";
+import { flatsOf, legendText, swissRooms, type Flat } from "../flats";
+import { scaleOf, sortRoles } from "../roles";
+import { findRooms, type CanvasFactory, type Path2DCtor, type Region, type RoomMap } from "../rooms";
+import { assignStamps, hobsOf, readStamps, sanitaryRooms, type Stamp } from "../stamps";
+
+let napi: typeof import("@napi-rs/canvas") | null = null;
+try {
+  napi = await import("@napi-rs/canvas");
+} catch {
+  napi = null;
+}
+const cv: CanvasFactory = (w, h) => napi!.createCanvas(w, h) as unknown as ReturnType<CanvasFactory>;
+const P = (): Path2DCtor => napi!.Path2D as unknown as Path2DCtor;
+
+const M_PER_PT_50 = (50 * 0.0254) / 72;
+
+describe("swissRooms", () => {
+  it("counts Zimmer, one living area and half for the kitchen", () => {
+    expect(swissRooms(["Zimmer", "Zimmer", "Zimmer", "Essen", "Küche", "Gang", "Wc/Du"], true)).toBe(4.5);
+    expect(swissRooms(["Zimmer", "Wohnen / Essen", "Wc/Du"], true)).toBe(2.5);
+    expect(swissRooms(["Zimmer"], false)).toBe(1);
+    expect(swissRooms(["Wohnen", "Essen", "Wohnzimmer"], false)).toBe(1);
+  });
+});
+
+describe("legendText", () => {
+  const f: Flat = { id: "23", color: "#d9e6f6", rooms: 4.5, m2: 96.8, regions: [] };
+  it("prints the Swiss legend", () => {
+    expect(legendText(f)).toBe("Wohnung 23 · 4.5 Zi · 96.8 m²");
+    expect(legendText({ ...f, rooms: 3, m2: 50 })).toBe("Wohnung 23 · 3 Zi · 50.0 m²");
+  });
+});
+
+type Box = [number, number, number, number];
+const stamp = (name: string, num: string | null, area: number | null, region: number | null): Stamp => ({
+  name, num, area, x: 0, y: 0, region, inside: region !== null,
+});
+function mapOf(W: number, H: number, rooms: { box: Box; m2: number }[]): RoomMap {
+  const lab = new Int32Array(W * H).fill(0);
+  const regions: Region[] = [{ id: 0, m2: 0, box: [0, 0, W - 1, H - 1], c: [W / 2, H / 2], poly: [] }];
+  rooms.forEach(({ box: [x0, y0, x1, y1], m2 }, k) => {
+    for (let y = y0 - 2; y <= y1 + 2; y++) for (let x = x0 - 2; x <= x1 + 2; x++) lab[y * W + x] = -1;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) lab[y * W + x] = k + 1;
+    regions.push({ id: k + 1, m2, box: [x0, y0, x1, y1], c: [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2], poly: [] });
+  });
+  return { W, H, lab, regions, inside: (id) => id >= 1 && id < regions.length };
+}
+
+describe("flatsOf", () => {
+  // rooms in a row: 1 (flat 21) | 2 (unstamped) | 3 (flat 22) ; 4 (unstamped, borders flats 21 and 22 via 5px gaps)
+  const map = mapOf(400, 200, [
+    { box: [10, 10, 90, 90], m2: 10 },
+    { box: [95, 10, 140, 90], m2: 4 },
+    { box: [145, 10, 230, 90], m2: 12 },
+    { box: [10, 100, 230, 150], m2: 9 },
+  ]);
+  const stamps = [
+    stamp("Zimmer", "21.1", 10, 1),
+    stamp("Wohnen / Essen", "22.1", 12, 3),
+    stamp("Balkon", "22.2", 5, null),
+    stamp("Gang", null, 3, 4),
+  ];
+  const mPerPt = M_PER_PT_50;
+  const probe = Math.round(0.64 / mPerPt);
+  it("joins an unstamped room to its single flat, shares the rest, skips outdoor and null stamps", () => {
+    const r = flatsOf(stamps, map, [], mPerPt);
+    expect(probe).toBeGreaterThan(30);
+    expect(r.flats.map((f) => f.id)).toEqual(["21", "22"]);
+    // room 2 touches both flats -> shared; room 4 touches both flats -> shared
+    expect(r.regionFlat[2]).toBe("shared");
+    expect(r.regionFlat[4]).toBe("shared");
+    expect(r.regionFlat[1]).toBe("21");
+    expect(r.flats[1].m2).toBe(12);
+    expect(r.flats[1].rooms).toBe(1); // living only, no kitchen
+  });
+  it("a hob in a region gives the half room and an unstamped neighbour of one flat joins it", () => {
+    const m2 = mapOf(400, 200, [
+      { box: [10, 10, 90, 90], m2: 10 },
+      { box: [95, 10, 140, 90], m2: 4 },
+    ]);
+    const r = flatsOf([stamp("Zimmer", "21.1", 10, 1), stamp("Wohnen", "21.2", 20, null)], m2, [[50, 50]], mPerPt);
+    expect(r.regionFlat[2]).toBe("21");
+    expect(r.flats[0].regions).toEqual([1, 2]);
+    expect(r.flats[0].rooms).toBe(2.5); // Zimmer + Wohnen(stamp w/o region still counts) + hob
+    expect(r.flats[0].color).toBe("#d9e6f6");
+  });
+});
+
+const FIX = "test-fixtures/archicad-1og.pdf";
+describe.skipIf(!napi || !existsSync(FIX))("flats on the Archicad plan", () => {
+  it("finds flats 21, 22, 23 and one shared hall", async () => {
+    const p = await extractPage(new Uint8Array(readFileSync(FIX)), pdfjs);
+    const mPerPt = (scaleOf(p.texts)! * 0.0254) / 72;
+    const r = sortRoles(p);
+    const m = findRooms(r, Math.ceil(p.W), Math.ceil(p.H), mPerPt, cv, P());
+    const hobs = hobsOf(r.fittings, mPerPt);
+    const sanitary = sanitaryRooms(r.fittings, m, hobs, mPerPt);
+    const stamps = assignStamps(readStamps(p.texts), m, hobs, sanitary);
+    const { flats, regionFlat } = flatsOf(stamps, m, hobs, mPerPt);
+    const by = (id: string) => flats.find((f) => f.id === id)!;
+    expect(flats.map((f) => f.id)).toEqual(["21", "22", "23"]);
+    expect([by("21").rooms, by("22").rooms, by("23").rooms]).toEqual([4.5, 2.5, 4.5]);
+    expect(by("21").m2).toBeCloseTo(88.6, 1);
+    expect(by("22").m2).toBeCloseTo(50.7, 1);
+    expect(by("23").m2).toBeCloseTo(96.8, 1);
+    const shared = Object.entries(regionFlat).filter(([, v]) => v === "shared").map(([k]) => m.regions[+k]);
+    expect(shared).toHaveLength(1);
+    expect(shared[0].m2).toBeGreaterThan(19.0);
+    expect(shared[0].m2).toBeLessThan(20.5);
+    const laundry = m.lab[667 * m.W + 1652];
+    expect(regionFlat[laundry]).toBe("22");
+  }, 30000);
+});
