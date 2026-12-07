@@ -5,6 +5,9 @@ import { rasterImage, rasterPdf } from "@/lib/floorplan/pdf";
 import { req } from "@/lib/store";
 import type { PlanRoom } from "@/app/api/plan-rooms/route";
 import { DEFAULT_STYLE, PLAN_STYLES, styleById } from "@/lib/floorplan/styles";
+import { fallbackCamera, rankOf, walkOrder, type Pt, type WalkStop } from "@/lib/floorplan/walk";
+import type { WalkPlanStop } from "@/app/api/plan-walk/route";
+import WalkView from "@/components/plan/WalkView";
 
 /**
  * Floor plan → 2D / 3D renders in three steps: upload, cut out the plan (optional), result. Gemini redraws the plan as
@@ -21,7 +24,7 @@ type Label = { name: string; area: string | null; x: number; y: number };
 type Shot = { deg: number; img?: string; labeled?: string; labels?: Label[]; busy?: boolean; since?: number; error?: string; prev?: string };
 type Kind = "furn" | "empty";
 type View3d = "above" | "angles";
-type Session = { name: string; page: string; crop: Crop | null; cropDone?: boolean; ratio: number; slots: Partial<Record<Key, Slot>>; style?: string; styleId?: string; view3d?: View3d; angles?: Partial<Record<Kind, Shot[]>>; spent?: number };
+type Session = { name: string; page: string; crop: Crop | null; cropDone?: boolean; ratio: number; slots: Partial<Record<Key, Slot>>; style?: string; styleId?: string; view3d?: View3d; angles?: Partial<Record<Kind, Shot[]>>; walk?: Partial<Record<Kind, WalkStop[]>>; spent?: number };
 
 const STORE = "ai-plan-render-v1";
 const KEYS: Key[] = ["2d-furn", "2d-empty", "3d-furn", "3d-empty"];
@@ -147,6 +150,47 @@ async function angleShot(src: string, deg: number, rooms: PlanRoom[], height = S
   return { data: c.toDataURL("image/jpeg", 0.92), ratio: c.width / c.height, labels };
 }
 
+/* ------------------------------------------------------------------ live walk-through ------------------------------------------------------------------ */
+
+const WALK = "Live walk-through";
+/** where a point of the 2D (0–1) lands in the 3D picture (0–1): the 3D is the 2D seen from the front at FRONT height */
+function on3d(w: number, h: number, p: Pt): Pt {
+  const l = angleLabels(w, h, 0, [{ name: "", label: "", area: null, box: [p[0], p[1], p[0], p[1]], poly: null }], FRONT)[0];
+  return [l.x, l.y];
+}
+
+/** the 3D with the camera drawn on: a red dot where the visitor stands and a red cone where they look */
+async function markerShot(src: string, from: Pt, to: Pt) {
+  const img = await loadImg(src);
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  const g = c.getContext("2d")!;
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const [x0, y0] = [from[0] * c.width, from[1] * c.height], [x1, y1] = [to[0] * c.width, to[1] * c.height];
+  const a = Math.atan2(y1 - y0, x1 - x0), len = Math.max(c.width * 0.07, Math.min(Math.hypot(x1 - x0, y1 - y0), c.width * 0.16)), r = c.width * 0.012;
+  g.fillStyle = "rgba(230,30,30,0.38)"; g.strokeStyle = "rgba(220,20,20,0.95)"; g.lineWidth = Math.max(2, c.width * 0.003);
+  g.beginPath(); g.moveTo(x0, y0); g.arc(x0, y0, len, a - 0.45, a + 0.45); g.closePath(); g.fill(); g.stroke();
+  g.beginPath(); g.arc(x0, y0, r, 0, Math.PI * 2); g.fillStyle = "#e01414"; g.fill(); g.lineWidth = r * 0.45; g.strokeStyle = "#fff"; g.stroke();
+  return c.toDataURL("image/jpeg", 0.9);
+}
+
+/** the 3D with numbered dots on the rooms of the route, for the walk planner */
+async function numberedShot(src: string, pts: Pt[]) {
+  const img = await loadImg(src);
+  const k = Math.min(1, 1536 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  const g = c.getContext("2d")!;
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const r = Math.max(12, c.width * 0.016);
+  pts.forEach(([x, y], i) => {
+    g.beginPath(); g.arc(x * c.width, y * c.height, r, 0, Math.PI * 2); g.fillStyle = "#e01414"; g.fill(); g.lineWidth = r * 0.25; g.strokeStyle = "#fff"; g.stroke();
+    g.fillStyle = "#fff"; g.font = `700 ${Math.round(r * 1.2)}px Inter, system-ui, sans-serif`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(String(i + 1), x * c.width, y * c.height + 1);
+  });
+  return c.toDataURL("image/jpeg", 0.9);
+}
+
 /** the room names and sizes drawn onto the photo as small white tags, so they survive download and print */
 /** where each room sits in a picture, in words: the image model holds a turned layout far better with this said out loud */
 function layoutText(labels: Label[]) {
@@ -215,7 +259,10 @@ export default function AiPlanStudio() {
   const [s, setS] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
   const [available, setAvailable] = useState<boolean | null>(null);
-  const [view, setView] = useState<"2d" | "3d" | "ang">("2d");
+  const [view, setView] = useState<"2d" | "3d" | "ang" | "walk">("2d");
+  // the walk-through while it gets ready (3D, rooms, route); per-room progress lives on the stops
+  const [walkPrep, setWalkPrep] = useState<{ kind: Kind; text: string; since: number } | null>(null);
+  const [walkErr, setWalkErr] = useState<{ kind: Kind; text: string } | null>(null);
   const [sel, setSel] = useState(0);
   const [sizes, setSizes] = useState(true);
   const [furn, setFurn] = useState(true);
@@ -227,6 +274,9 @@ export default function AiPlanStudio() {
   useEffect(() => {
     loadSession().then((x) => {
       if (x) for (const k of KEYS) { const sl = x.slots[k]; if (sl?.busy || sl?.roomsBusy) x.slots[k] = { ...sl, busy: false, roomsBusy: false, error: sl.busy && !sl.img ? "Stopped when the page was closed. Generate again." : sl.error }; }
+      // photos still being made when the page was closed: they stop, each can be made again
+      if (x?.walk) for (const kd of ["furn", "empty"] as Kind[]) x.walk[kd] = x.walk[kd]?.map((st) => (st.busy ? { ...st, busy: false, error: st.img ? undefined : "Stopped when the page was closed. Make it again." } : st));
+      if (x?.angles) for (const kd of ["furn", "empty"] as Kind[]) x.angles[kd] = x.angles[kd]?.map((sh) => (sh.busy ? { ...sh, busy: false, error: sh.img ? undefined : "Stopped when the page was closed. Make it again." } : sh));
       live.current = x ?? null; setS(x ?? null); setReady(true);
     });
     fetch("/api/plan-render").then((r) => r.json()).then((j: { available?: boolean }) => setAvailable(!!j.available)).catch(() => setAvailable(false));
@@ -243,7 +293,7 @@ export default function AiPlanStudio() {
   const markStale3d = (k2: "2d-furn" | "2d-empty") => { const k3 = k2 === "2d-furn" ? "3d-furn" : "3d-empty"; if (live.current?.slots[k3]?.img) upd(k3, (sl) => ({ ...sl, stale: true })); };
   const flash = (t: string) => { setLine(t); setTimeout(() => setLine(""), 6000); };
 
-  const anyBusy = !!s && (KEYS.some((k) => s.slots[k]?.busy) || (["furn", "empty"] as Kind[]).some((k) => s.angles?.[k]?.some((sh) => sh.busy)));
+  const anyBusy = !!s && (KEYS.some((k) => s.slots[k]?.busy) || !!walkPrep || (["furn", "empty"] as Kind[]).some((k) => s.angles?.[k]?.some((sh) => sh.busy) || s.walk?.[k]?.some((st) => st.busy)));
   useEffect(() => { if (!anyBusy) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [anyBusy]);
 
   async function onFile(f: File | undefined) {
@@ -258,14 +308,15 @@ export default function AiPlanStudio() {
     setLoading("");
   }
 
-  async function findRooms(k: "2d-furn" | "2d-empty") {
+  async function findRooms(k: "2d-furn" | "2d-empty"): Promise<PlanRoom[] | undefined> {
     const img = live.current?.slots[k]?.img; if (!img) return;
     upd(k, (sl) => ({ ...sl, roomsBusy: true, roomsError: undefined }));
     try {
       const { rooms } = await post<{ rooms: PlanRoom[] }>("/api/plan-rooms", { image: await small(img) });
       spend(COST_ROOMS);
       upd(k, (sl) => ({ ...sl, roomsBusy: false, rooms }));
-    } catch (e) { upd(k, (sl) => ({ ...sl, roomsBusy: false, roomsError: (e as Error).message })); }
+      return rooms;
+    } catch (e) { upd(k, (sl) => ({ ...sl, roomsBusy: false, roomsError: (e as Error).message })); return undefined; }
   }
 
   async function render2d(k: "2d-furn" | "2d-empty") {
@@ -362,6 +413,89 @@ export default function AiPlanStudio() {
     await Promise.all(todo.slice(1).map((i) => shoot(i, first)));
   }
 
+  const updStop = (kind: Kind, i: number, fn: (st: WalkStop) => WalkStop) =>
+    patch((x) => { const list = [...(x.walk?.[kind] ?? [])]; if (!list[i]) return x; list[i] = fn(list[i]); return { ...x, walk: { ...x.walk, [kind]: list } }; });
+
+  /**
+   * The live walk-through from the finished 3D: the rooms of the 2D are put in walking order (terrace, living and
+   * kitchen, bathroom, toilet, rooms), Gemini plans where a visitor stands and looks in each, and every room is
+   * photographed at eye height. The first room inside sets the look; all others get it as a reference to match.
+   * `only` makes one room again (matched to a finished room of the walk).
+   */
+  async function renderWalk(kind: Kind, only?: number) {
+    let x = live.current; if (!x || walkPrep) return;
+    setWalkErr(null);
+    const k3 = `3d-${kind}` as "3d-furn" | "3d-empty";
+    const fail = (text: string) => { setWalkPrep(null); setWalkErr({ kind, text }); };
+    const since = Date.now();
+    if (only === undefined) {
+      if (!x.slots[`2d-${kind}`]?.img) return fail("The walk-through is made from the 3D, and the 3D from the 2D plan. Waiting for the 2D …");
+      // the whole walk again: start clean
+      patch((y) => ({ ...y, walk: { ...y.walk, [kind]: [] } }));
+      if (!x.slots[k3]?.img) { setWalkPrep({ kind, text: "Making the 3D model first …", since }); await render3d(k3); x = live.current!; }
+      if (!x.slots[k3]?.img) return fail(x.slots[k3]?.error ?? "The 3D could not be made, so the walk-through has nothing to start from.");
+      let rooms = x.slots["2d-furn"]?.rooms;
+      if (!rooms?.length) { setWalkPrep({ kind, text: "Finding the rooms on the plan …", since }); rooms = (await findRooms("2d-furn")) ?? []; x = live.current!; }
+      if (!rooms.length) return fail("No rooms were found on the 2D plan, so there is no route. Open 2D and use “Find rooms”, then try again.");
+      const order = walkOrder(rooms);
+      if (!order.length) return fail("None of the rooms on the plan can be walked through (only hall or storage was found).");
+      // centres and boxes of the rooms in the 3D picture; the fallback camera stands on the side of the room before
+      const p2 = await loadImg(x.slots["2d-furn"]?.img ?? x.slots[`2d-${kind}`]!.img!);
+      const at = (pt: Pt) => on3d(p2.width, p2.height, pt);
+      const centres = order.map((ri) => at([(rooms![ri].box[0] + rooms![ri].box[2]) / 2, (rooms![ri].box[1] + rooms![ri].box[3]) / 2]));
+      const boxes = order.map((ri) => { const b = rooms![ri].box, a = at([b[0], b[1]]), c = at([b[2], b[3]]); return [[Math.min(a[0], c[0]), Math.min(a[1], c[1])], [Math.max(a[0], c[0]), Math.max(a[1], c[1])]] as [Pt, Pt]; });
+      const stops: WalkStop[] = order.map((ri, k) => ({ id: `${ri}-${k}-${since}`, name: rooms![ri].name, area: rooms![ri].area, room: ri, ...fallbackCamera(centres, k, boxes[k]), busy: true, since }));
+      patch((y) => ({ ...y, walk: { ...y.walk, [kind]: stops } }));
+      setSel(0);
+      // the planner looks at the 3D and decides where each photo is taken; without it the fallback camera is used
+      setWalkPrep({ kind, text: "Planning the walk through the rooms …", since });
+      try {
+        const plan = await post<{ stops: WalkPlanStop[] }>("/api/plan-walk", { image: await numberedShot(x.slots[k3]!.img!, centres), stops: stops.map((st) => ({ name: st.name, area: st.area })) });
+        spend(COST_ROOMS);
+        plan.stops.forEach((ps) => { if (ps.n >= 1 && ps.n <= stops.length) updStop(kind, ps.n - 1, (st) => ({ ...st, from: ps.stand, to: ps.look, sees: ps.sees })); });
+      } catch { /* the fallback camera stays */ }
+      setWalkPrep(null);
+    }
+    x = live.current!;
+    const list = x.walk?.[kind] ?? [];
+    const look = x.slots[k3]?.img; if (!look || !list.length) return;
+    const plan = await planRef(x);
+    const shoot = async (i: number, match?: string) => {
+      const st = live.current?.walk?.[kind]?.[i]; if (!st) return undefined;
+      updStop(kind, i, (o) => ({ ...o, busy: true, since: Date.now(), error: undefined }));
+      try {
+        const total = live.current!.walk![kind]!.length;
+        const area = parseFloat(String(st.area ?? "").replace(",", "."));
+        const img = await render({
+          image: await markerShot(look, st.from, st.to), refs: match ? [plan, await small(match)] : [plan], mode: `walk-${kind}`, ratio: 16 / 9, styleId: x!.styleId, style: x!.style,
+          walk: { name: st.name, area: st.area, step: i + 1, total, sees: st.sees, outdoor: rankOf(st) === 0, small: area > 0 && area < 4, prev: i > 0 ? live.current!.walk![kind]![i - 1]?.name : null },
+        });
+        spend(COST_IMG);
+        updStop(kind, i, (o) => ({ ...o, busy: false, img, prev: undefined, error: undefined }));
+        return img;
+      } catch (e) { updStop(kind, i, (o) => ({ ...o, busy: false, error: (e as Error).message })); return undefined; }
+    };
+    // the first room inside (usually the living room) sets the look; the terrace and the rest match it
+    const anchor = Math.max(0, list.findIndex((st) => (rankOf(st) ?? 5) >= 1));
+    if (only !== undefined) { await shoot(only, list.find((st, j) => j !== only && st.img && !st.busy)?.img); return; }
+    const first = await shoot(anchor);
+    const rest = list.map((_, i) => i).filter((i) => i !== anchor);
+    // two at a time, so a free or small Gemini quota is not flooded
+    for (let j = 0; j < rest.length; j += 2) await Promise.all(rest.slice(j, j + 2).map((i) => shoot(i, first)));
+  }
+  /** a correction of one room of the walk; Undo brings the photo before it back */
+  async function fixStop(kind: Kind, i: number, text: string) {
+    const st = live.current?.walk?.[kind]?.[i]; if (!st?.img || st.busy) return false;
+    updStop(kind, i, (o) => ({ ...o, busy: true, since: Date.now(), error: undefined }));
+    try {
+      const img = await render({ image: st.img, mode: "fix", fix: `${text} Keep the eye-level camera (1.70 m), the same view, room, furniture and light.`, ratio: 16 / 9 });
+      spend(COST_IMG);
+      updStop(kind, i, (o) => ({ ...o, busy: false, img, prev: st.img }));
+      return true;
+    } catch (e) { updStop(kind, i, (o) => ({ ...o, busy: false, error: (e as Error).message })); return false; }
+  }
+  const undoStop = (kind: Kind, i: number) => updStop(kind, i, (o) => (o.prev ? { ...o, img: o.prev, prev: undefined, error: undefined } : o));
+
   /** shots made before the rooms were known get the sizes now, no new render needed (the geometry is ours) */
   async function labelShots() {
     const x = live.current, src = x?.slots["2d-furn"]?.img, rooms = x?.slots["2d-furn"]?.rooms; if (!x || !src || !rooms?.length) return;
@@ -435,13 +569,15 @@ export default function AiPlanStudio() {
   });
 
   const step = !s ? 1 : s.cropDone === false ? 2 : 3;
+  const walkRooms = s?.slots["2d-furn"]?.rooms ?? [];
+  const walkMap: Pt[] = (s?.walk?.[kind] ?? []).map((st) => { const b = walkRooms[st.room]?.box; return b ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : [0.5, 0.5]; });
 
   return (
     <HomeShell>
       <PageHead
         eyebrow="Floor plans · AI render"
         title="Plan in, brochure renders out"
-        text="Upload the architect’s plan, cut it out if needed, and get a coloured 2D plan, furnished and empty. Open 3D to get a dollhouse view of the same apartment. Click a room on the 2D to change only that room."
+        text="Upload the architect’s plan, cut it out if needed, and get a coloured 2D plan, furnished and empty. Open 3D for a dollhouse view of the same apartment; from there, the 360° Showcase turns around it and the live walk-through takes you room by room at eye height. Click a room on the 2D to change only that room."
       />
       {available === false ? <div className="panel p-4 mb-6 text-[14px]">No image model is connected. Add <code>GEMINI_API_KEY</code> to <code>.env.local</code> and restart the server.</div> : null}
 
@@ -492,6 +628,16 @@ export default function AiPlanStudio() {
                     onOpen={() => { setView(k.slice(0, 2) as "2d" | "3d"); setFurn(k.endsWith("furn")); }} />
                 ))}
                 {(["furn", "empty"] as Kind[]).map((k) => {
+                  const list = s.walk?.[k], done = list?.filter((x) => x.img && !x.busy).length ?? 0, busy = list?.find((x) => x.busy), prep = walkPrep?.kind === k;
+                  if (!list?.length && !prep && k === "empty") return null;
+                  return (
+                    <div key={`walk-${k}`} className="flex items-center justify-between gap-2 text-[13px] px-2 py-1.5 rounded-lg" style={{ background: view === "walk" && kind === k ? "var(--sunken)" : undefined }}>
+                      <button className="text-left flex-1 min-w-0 truncate hover:underline" onClick={() => { setView("walk"); setFurn(k === "furn"); setSel(0); }}>{WALK} {k === "furn" ? "furnished" : "empty"}</button>
+                      {prep ? <Bar since={walkPrep!.since} now={now} /> : busy ? <Bar since={busy.since} now={now} /> : <span className="text-muted text-[12px]">{list?.length ? `${done}/${list.length} rooms` : "from the 3D"}</span>}
+                    </div>
+                  );
+                })}
+                {(["furn", "empty"] as Kind[]).map((k) => {
                   const list = s.angles?.[k], done = list?.filter((x) => x.img && !x.busy).length ?? 0, busy = list?.find((x) => x.busy);
                   const active = view === "ang" && kind === k;
                   return (
@@ -510,7 +656,10 @@ export default function AiPlanStudio() {
           <section className="panel p-0 overflow-hidden min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-3 p-3 border-b border-line">
               <div className="flex gap-2 flex-wrap items-center">
-                <Seg value={view} set={(v) => { setView(v); setSel(0); }} opts={[["2d", "2D"], ["3d", "3D"], ["ang", SHOWCASE]]} />
+                <Seg value={view === "2d" ? "2d" : "3d"} set={(v) => { setView(v); setSel(0); }} opts={[["2d", "2D"], ["3d", "3D"]]} />
+                {view === "ang" || view === "walk" ? (
+                  <button className="btn btn-sm" onClick={() => setView("3d")} aria-label="Back to the 3D model">← 3D <span className="text-muted font-normal">· {view === "ang" ? SHOWCASE : WALK}</span></button>
+                ) : null}
                 <Seg value={furn ? "f" : "e"} set={(v) => setFurn(v === "f")} opts={[["f", "Furnished"], ["e", "Empty"]]} />
                 {(view === "ang" && s.angles?.[kind]?.some((x) => x.labeled)) || (view === "3d" && slot?.labels?.length) ? <label className="flex items-center gap-1.5 text-[12px] text-muted cursor-pointer"><input type="checkbox" checked={sizes} onChange={(e) => setSizes(e.target.checked)} />Room sizes</label> : null}
                 {view === "2d" && !s.slots[`3d-${furn ? "furn" : "empty"}`]?.img ? <span className="text-[12px] text-muted">3D is made when you open it · {usd(COST_IMG)}</span> : null}
@@ -521,7 +670,12 @@ export default function AiPlanStudio() {
               </div>
             </div>
 
-            {view === "ang" ? (
+            {view === "walk" ? (
+              <WalkView stops={s.walk?.[kind]} sel={sel} setSel={setSel} plan={s.slots[`2d-${kind}`]?.img ?? s.slots["2d-furn"]?.img} mapPts={walkMap} now={now} name={`${s.name} – ${furn ? "furnished" : "empty"}`}
+                prep={walkPrep?.kind === kind ? { text: walkPrep.text, since: walkPrep.since } : null} error={walkErr?.kind === kind ? walkErr.text : null}
+                onStart={() => renderWalk(kind)} onAgain={(i) => renderWalk(kind, i)} onFix={(i, text) => fixStop(kind, i, text)} onUndo={(i) => undoStop(kind, i)}
+                costOne={usd(COST_IMG)} costAll={usd((s.walk?.[kind]?.length || 5) * COST_IMG + COST_ROOMS)} />
+            ) : view === "ang" ? (
               <AngleView shots={s.angles?.[kind]} sel={sel} setSel={setSel} sizes={sizes} now={now} name={`${s.name} – ${furn ? "furnished" : "empty"}`}
                 waiting={s.slots[`2d-${kind}`]?.img ? "Finding the rooms on the 2D, then the 4 angles start …" : "The angles are made from the 2D plan. Waiting for the 2D …"}
                 onAgain={(i) => renderAngles(kind, i)}
@@ -529,6 +683,7 @@ export default function AiPlanStudio() {
                 sizesNote={unlabeled && !roomsCount ? (s.slots["2d-furn"]?.roomsBusy ? <span className="text-muted">Finding the rooms for the sizes …</span>
                   : <span className="text-muted">{s.slots["2d-furn"]?.roomsError ? `Room sizes missing: ${s.slots["2d-furn"]?.roomsError}` : "Room sizes missing."} <button className="btn btn-sm ml-2" onClick={() => findRooms("2d-furn")}>Add room sizes · {usd(COST_ROOMS)}</button></span>) : null} />
             ) : (<>
+            <div className="relative">
             <div className="relative bg-[var(--sunken)]" style={{ aspectRatio: String(boxRatio), maxHeight: "72vh", width: "100%" }}>
               {slot?.img ? (
                 <RoomViewer key={cur} src={shown ?? slot.img} alt={LABEL[cur]} rooms={view === "2d" && !slot.busy ? slot.rooms ?? [] : []}
@@ -549,6 +704,13 @@ export default function AiPlanStudio() {
                   </div>
                 </div>
               ) : null}
+            </div>
+            {view === "3d" && slot?.img && !slot.busy ? (
+              <div className="go3d">
+                <button type="button" onClick={() => { setView("ang"); setSel(0); }}>{SHOWCASE} <small>{s.angles?.[kind]?.some((x) => x.img) ? "4 views" : usd(4 * COST_IMG)}</small></button>
+                <button type="button" className="live" onClick={() => { setView("walk"); setSel(0); if (!s.walk?.[kind]?.length && !walkPrep) renderWalk(kind); }}>{WALK} <small>{s.walk?.[kind]?.some((x) => x.img) ? `${s.walk[kind]!.filter((x) => x.img).length} rooms` : "eye level · 1.70 m"}</small></button>
+              </div>
+            ) : null}
             </div>
 
             <div className="px-4 py-3 grid gap-2 text-[13px]">
@@ -1108,7 +1270,7 @@ function RoomViewer({ src, alt, rooms, panel }: { src: string; alt: string; room
         <button type="button" className="btn btn-sm" aria-label="Zoom in" onClick={() => zoomAt(1.25, 0, 0, true)} disabled={t.k >= 8}>+</button>
         {Math.abs(t.k - 1) > 0.01 || Math.abs(t.x) > 1 || Math.abs(t.y) > 1 ? <button type="button" className="btn btn-sm" onClick={() => setT({ k: 1, x: 0, y: 0 }, true)}>Fit</button> : null}
       </div>
-      {Math.abs(t.k - 1) < 0.01 && !hover && sel == null ? <span className="absolute left-3 bottom-3 text-[12px] px-2 py-1 rounded-full bg-black/65 text-white pointer-events-none">{rooms.length ? "Click a room to edit it · click elsewhere to zoom in" : "Click to zoom in step by step"} · drag to move</span> : null}
+      {Math.abs(t.k - 1) < 0.01 && !hover && sel == null ? <span className="rv-hint absolute left-3 bottom-3 text-[12px] px-2 py-1 rounded-full bg-black/65 text-white pointer-events-none">{rooms.length ? "Click a room to edit it · click elsewhere to zoom in" : "Click to zoom in step by step"} · drag to move</span> : null}
     </div>
   );
 }

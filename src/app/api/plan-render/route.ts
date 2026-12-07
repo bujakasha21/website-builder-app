@@ -9,8 +9,41 @@ import { styleById } from "@/lib/floorplan/styles";
 const KEY = () => process.env.GEMINI_API_KEY ?? "";
 const MODEL = () => process.env.GEMINI_PLAN_MODEL || "gemini-3-pro-image";
 
-export type PlanRenderMode = "2d-furn" | "2d-empty" | "3d-furn" | "3d-empty" | "photo-furn" | "photo-empty" | "angle-furn" | "angle-empty" | "fix";
-const MODES: PlanRenderMode[] = ["2d-furn", "2d-empty", "3d-furn", "3d-empty", "photo-furn", "photo-empty", "angle-furn", "angle-empty", "fix"];
+export type PlanRenderMode = "2d-furn" | "2d-empty" | "3d-furn" | "3d-empty" | "photo-furn" | "photo-empty" | "angle-furn" | "angle-empty" | "walk-furn" | "walk-empty" | "fix";
+const MODES: PlanRenderMode[] = ["2d-furn", "2d-empty", "3d-furn", "3d-empty", "photo-furn", "photo-empty", "angle-furn", "angle-empty", "walk-furn", "walk-empty", "fix"];
+
+/** one stop of the live walk-through, as the studio sends it */
+export type WalkShot = { name: string; area?: string | null; step: number; total: number; sees?: string; outdoor?: boolean; small?: boolean; prev?: string | null };
+
+/**
+ * The live walk-through: one photo from INSIDE the apartment, at a person's eye height, made from the finished 3D.
+ * Picture 1 is the 3D with a red camera marker (where the visitor stands and looks); picture 2 the architect's plan
+ * (the truth for openings); picture 3, when sent, a finished room of the walk that this one must match exactly.
+ */
+function walkPrompt(empty: boolean, styleText: string, look: string, w: WalkShot, match: boolean) {
+  const lens = w.small ? "20 mm" : "24 mm";
+  const room = `${w.name}${w.area ? ` (${w.area})` : ""}`;
+  const contents = empty
+    ? "The apartment is EMPTY: no loose furniture, rugs or decoration; only what is built in and shown in picture 1 (kitchen units with hob and sink, sanitary fixtures, built-in wardrobes)."
+    : `Every object of this room in picture 1 is in the photo, in the same place, size, shape, colour and material: nothing is added, removed, moved or swapped with another room. Interior style: ${styleText}.${look} ${TV}`;
+  return [
+    `You are an architectural photographer making a LIVE WALK-THROUGH of one apartment for a premium Swiss real-estate brochure. This is photo ${w.step} of ${w.total}: ${room}${w.prev ? `, entered from the ${w.prev}` : ""}. Take ONE real photograph from INSIDE the apartment, as a person standing in it sees it.`,
+    "PICTURE 1 is the finished 3D model of THIS apartment seen from above. A red camera marker is drawn on it: the red dot is exactly where the person stands, the red cone shows where they look. The marker is only a guide: never draw it, never draw any red dot, cone, arrow or line.",
+    "PICTURE 2 is the architect's floor plan: the ONLY truth for walls, windows, glass doors and doors. An opening exists only where it draws one, at the same place and width; every other wall is solid without any window.",
+    ...(match ? ["PICTURE 3 is a finished photo of ANOTHER room of this same apartment. Everything both photos share must be IDENTICAL: floor material and its colour, wall colour, ceiling, door leaves, window and glass-door frames, wood tones, fabrics and colours of the furniture, the plants and pots, the light and the colour grading. If picture 3 shows part of this room through an opening, it looks the same here."] : []),
+    `WHAT THE PHOTO SHOWS (planned on picture 1, it must hold): ${w.sees || "the room as seen from the marker, looking along the cone, with its furniture and fixtures in view"}.`,
+    `CAMERA: a person standing at the red dot holds the camera at eye height, exactly 1.70 m above the floor, level, looking along the red cone. Full-frame camera with a ${lens} rectilinear lens at f/8: everything sharp, all vertical lines perfectly vertical and parallel (two-point perspective, no tilt, no fisheye, no wide-angle bending). The floor is seen in perspective from standing height; table tops and kitchen counters are seen slightly from above, never from above like a plan. Never a top-down, bird's-eye or dollhouse view.`,
+    "TRUE HUMAN SCALE: ceiling about 2.50 m high, flat and white; doors 2.0–2.1 m high and 0.8–0.9 m wide; kitchen counter 0.9 m high; dining table 0.75 m; sofa seat 0.45 m with backrest 0.8 m; bed 0.5 m; washbasin 0.85 m; bathtub 0.55 m. The room keeps the size and proportions it has in picture 1 and its area as given; nothing looks bigger, smaller or stretched.",
+    contents,
+    w.outdoor
+      ? "OUTSIDE: this is the terrace or balcony. Real decking boards, the frameless glass railing with a slim top rail, real plants in their pots. Beyond the railing a soft open sky and distant out-of-focus treetops; never invent neighbouring buildings, streets or a view close by. The facade of the apartment with its glass doors exactly as in picture 1 and picture 2, the interior visible through the glass with real reflections."
+      : "WALLS AND LIGHT: complete rooms with real walls, ceiling and skirting; no cut walls. Real oak parquet with grain and plank joints, large-format tiles with fine grout in wet rooms, warm off-white matte walls, slim anthracite frames with real glass, open door leaves with handles and visible thickness.",
+    w.outdoor
+      ? "LIGHT: warm late-afternoon sun, physically correct, soft long shadows of the plants and railing on the decking."
+      : "LIGHT: natural daylight from the windows and glass doors that picture 2 shows for this room, physically correct global illumination, soft contact shadows, gentle bounce light; a room without a window (bathroom, toilet, hall) is lit by small flush ceiling downlights and a light over the mirror. No light source that is not there.",
+    "Photorealistic interior photography as in an architecture magazine, true colours, natural white balance, slight film-like tonal richness. NO text, NO labels, NO numbers, NO people, NO marker. NOT a render look, NOT an illustration, NOT plastic CGI.",
+  ].join("\n\n");
+}
 
 /** second 3D pass: the drawn-looking dollhouse becomes a photo of a built model, same camera and geometry */
 function photoPrompt(empty: boolean, styleText: string) {
@@ -89,7 +122,7 @@ function anglePrompt(empty: boolean, styleText: string, look: string, match: boo
   ].join("\n\n");
 }
 
-function prompt(mode: PlanRenderMode, fix: string, style: string, styleId: string, refCount = 0) {
+function prompt(mode: PlanRenderMode, fix: string, style: string, styleId: string, refCount = 0, walk?: WalkShot) {
   const match = refCount > 2; // showcase: the 3D (the look), the architect's plan, and a finished view to match
   const plan = mode.startsWith("3d") && refCount > 0
     ? " A SECOND picture is the architect's original plan: it is the ONLY truth for walls, windows, glass doors and doors. An opening exists only where it draws one; every other wall is solid, without any window."
@@ -124,9 +157,20 @@ function prompt(mode: PlanRenderMode, fix: string, style: string, styleId: strin
     case "angle-furn":
     case "angle-empty":
       return anglePrompt(mode === "angle-empty", styleText, look, match, fix);
+    case "walk-furn":
+    case "walk-empty":
+      return walkPrompt(mode === "walk-empty", styleText, look, walk ?? { name: "Room", step: 1, total: 1 }, refCount > 1);
     case "fix":
       return `This is a floor plan render. Apply exactly this correction and nothing else: “${fix}”. Everything not named in the correction stays identical: geometry, walls, doors, windows, labels, areas, materials, furniture, camera and style. ${NO_SMALL_PRINT}`;
   }
+}
+
+/** the walk stop as sent by the browser, trimmed to plain short text */
+function walkOf(w?: Partial<WalkShot>): WalkShot | undefined {
+  if (!w) return undefined;
+  const t = (v: unknown, n: number) => String(v ?? "").replace(/[“”"\n\r]/g, " ").slice(0, n).trim();
+  const num = (v: unknown, d: number) => (Number.isInteger(v) && (v as number) > 0 && (v as number) < 50 ? (v as number) : d);
+  return { name: t(w.name, 60) || "Room", area: w.area ? t(w.area, 20) : null, step: num(w.step, 1), total: num(w.total, 1), sees: t(w.sees, 700), outdoor: !!w.outdoor, small: !!w.small, prev: w.prev ? t(w.prev, 60) : null };
 }
 
 /** Gemini only takes a few fixed aspect ratios: pick the one closest to the input picture */
@@ -139,7 +183,7 @@ export async function GET() {
 
 export async function POST(req: Request) {
   if (!KEY()) return Response.json({ error: "No image model is connected. Add GEMINI_API_KEY to .env.local and restart the server." }, { status: 503 });
-  const body = (await req.json().catch(() => ({}))) as { image?: string; refs?: string[]; mode?: PlanRenderMode; fix?: string; style?: string; styleId?: string; ratio?: number };
+  const body = (await req.json().catch(() => ({}))) as { image?: string; refs?: string[]; mode?: PlanRenderMode; fix?: string; style?: string; styleId?: string; ratio?: number; walk?: Partial<WalkShot> };
   const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(body.image ?? "");
   if (!m) return Response.json({ error: "The picture could not be read." }, { status: 400 });
   if (m[2].length > 14 * 1024 * 1024) return Response.json({ error: "The picture is too large." }, { status: 413 });
@@ -160,7 +204,7 @@ export async function POST(req: Request) {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": KEY() },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ inlineData: { mimeType: m[1], data: m[2] } }, ...refs.map((r) => ({ inlineData: { mimeType: r![1], data: r![2] } })), { text: prompt(mode, fix, style, String(body.styleId ?? ""), refs.length) }] }],
+        contents: [{ role: "user", parts: [{ inlineData: { mimeType: m[1], data: m[2] } }, ...refs.map((r) => ({ inlineData: { mimeType: r![1], data: r![2] } })), { text: prompt(mode, fix, style, String(body.styleId ?? ""), refs.length, walkOf(body.walk)) }] }],
         generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: ratioFor(ratio), imageSize: process.env.GEMINI_IMAGE_SIZE || "2K" } },
       }),
       signal: AbortSignal.timeout(180_000),
