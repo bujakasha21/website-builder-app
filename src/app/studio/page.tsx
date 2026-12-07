@@ -1056,8 +1056,11 @@ function ErrorRetry({ text, onRetry }: { text: string; onRetry: () => void }) {
   return <div className="grid gap-3 justify-items-center"><span className="text-err max-w-[36em]">{text}</span><button className="btn btn-sm" onClick={onRetry}>Try again · {usd(COST_IMG)}</button></div>;
 }
 
+/** a segmented switch; with three or more options they stay in one row of equal columns (an auto-fit grid in a box this
+ * narrow would stack them) */
 function Seg<T extends string>({ value, set, opts }: { value: T; set: (v: T) => void; opts: [T, string][] }) {
-  return <div className="st-seg" style={{ width: "auto", minWidth: opts.length > 2 ? `min(100%, ${opts.length * 122}px)` : undefined }}>{opts.map(([v, l]) => <button key={v} type="button" aria-pressed={value === v} onClick={() => set(v)}>{l}</button>)}</div>;
+  const many = opts.length > 2;
+  return <div className="st-seg" style={{ width: "auto", minWidth: many ? `min(100%, ${opts.length * 122}px)` : undefined, gridTemplateColumns: many ? `repeat(${opts.length}, minmax(0, 1fr))` : undefined }}>{opts.map(([v, l]) => <button key={v} type="button" aria-pressed={value === v} onClick={() => set(v)}>{l}</button>)}</div>;
 }
 
 function Drop({ onFile, busy }: { onFile: (f: File | undefined) => void; busy: string }) {
