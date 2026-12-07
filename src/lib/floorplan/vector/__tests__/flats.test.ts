@@ -90,6 +90,22 @@ describe("flatsOf", () => {
   });
 });
 
+describe("flatsOf with unrecognised room names", () => {
+  it("counts their m² but not as rooms, and warns", () => {
+    const m = mapOf(400, 200, [{ box: [10, 10, 90, 90], m2: 10 }, { box: [95, 10, 140, 90], m2: 4 }]);
+    const r = flatsOf([stamp("Zimmer", "21.1", 10, 1), stamp("Wohnzimmer Nord", "21.2", 4, 2)], m, [], M_PER_PT_50);
+    expect(r.flats[0].m2).toBe(14);
+    expect(r.flats[0].rooms).toBe(1); // "Wohnzimmer Nord" is no living area of the Swiss count
+    expect(r.warnings).toEqual(["21.2: room name 'Wohnzimmer Nord' not recognised"]);
+  });
+  it("counts a Wohnküche as kitchen and living area, Schlafen as a Zimmer", () => {
+    const m = mapOf(400, 200, [{ box: [10, 10, 90, 90], m2: 10 }, { box: [95, 10, 140, 90], m2: 4 }]);
+    const r = flatsOf([stamp("Schlafen", "21.1", 10, 1), stamp("Wohnküche", "21.2", 4, 2)], m, [], M_PER_PT_50);
+    expect(r.flats[0].rooms).toBe(2.5);
+    expect(r.warnings).toEqual([]);
+  });
+});
+
 describe("flatsOf access rule", () => {
   const mPerPt = M_PER_PT_50;
   type R = { box: Box; m2: number };

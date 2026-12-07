@@ -1,5 +1,5 @@
 import { bboxOf } from "./geom";
-import { BATH, HALL, KITCHEN, LIVING, NAME, OUTDOOR, flatOf } from "./names";
+import { BATH, HALL, KITCHEN, LIVING, OUTDOOR, flatOf, is, known } from "./names";
 import { regionAt, type CanvasFactory, type Path2DCtor, type RoomMap } from "./rooms";
 import type { Pt, VPath, VText } from "./types";
 
@@ -72,22 +72,46 @@ const HALL_STEP = 4;
 /** Strokes of the ink raster (px). */
 const INK_STROKE = 3;
 
-/** Room stamps from the plan's text: a room name with its number and printed area below it. */
+/**
+ * Room stamps from the plan's text: a known room name (`NAME`) with its number and printed area below it. A stamp
+ * with a name the plan does not know is read by its layout: a room number (printed at least NUM_MIN_SIZE) with the
+ * area below it and a name above it; it keeps the printed name.
+ */
 export function readStamps(texts: VText[]): Stamp[] {
   const out: Stamp[] = [];
-  for (const t of texts) {
-    const name = t.str.trim();
-    if (!NAME.test(name)) continue;
-    const near = texts.filter(
-      (u) => u !== t && u.x > t.x - NEAR_LEFT && u.x < t.x + NEAR_RIGHT && u.y > t.y && u.y < t.y + NEAR_BELOW,
-    );
-    const nearest = (ok: (u: VText) => boolean): string | null => {
-      const hits = near.filter(ok).sort((a, b) => Math.hypot(a.x - t.x, a.y - t.y) - Math.hypot(b.x - t.x, b.y - t.y));
-      return hits.length ? hits[0].str.trim() : null;
+  const used = new Set<VText>();
+  const isNum = (u: VText) => NUM.test(u.str.trim()) && u.size >= NUM_MIN_SIZE;
+  const isArea = (u: VText) => AREA.test(u.str.trim());
+  /** Is `u` where a stamp's number or area lies, seen from its name `t`? */
+  const below = (t: VText, u: VText) => u !== t && u.x > t.x - NEAR_LEFT && u.x < t.x + NEAR_RIGHT && u.y > t.y && u.y < t.y + NEAR_BELOW;
+  const nearest = (t: VText, ok: (u: VText) => boolean): VText | null => {
+    let best: VText | null = null, bestD = Infinity;
+    for (const u of texts) {
+      if (!below(t, u) || !ok(u)) continue;
+      const d = Math.hypot(u.x - t.x, u.y - t.y);
+      if (d < bestD) [best, bestD] = [u, d];
+    }
+    return best;
+  };
+  const stamp = (t: VText, num: VText | null, area: VText | null): Stamp => {
+    if (num) used.add(num);
+    return {
+      name: t.str.trim(), num: num ? num.str.trim() : null, area: area ? parseFloat(area.str.trim().replace(",", ".")) : null,
+      x: t.x, y: t.y, region: null, inside: false,
     };
-    const num = nearest((u) => NUM.test(u.str.trim()) && u.size >= NUM_MIN_SIZE);
-    const area = nearest((u) => AREA.test(u.str.trim()));
-    out.push({ name, num, area: area === null ? null : parseFloat(area.replace(",", ".")), x: t.x, y: t.y, region: null, inside: false });
+  };
+  for (const t of texts) if (known(t.str)) out.push(stamp(t, nearest(t, isNum), nearest(t, isArea)));
+  // unknown names: from each room number left, the name above it and the area below it
+  for (const u of texts) {
+    if (used.has(u) || !isNum(u)) continue;
+    let name: VText | null = null, nameD = Infinity;
+    for (const t of texts) {
+      if (!below(t, u) || !/\p{L}/u.test(t.str) || known(t.str) || isArea(t)) continue;
+      const d = Math.hypot(u.x - t.x, u.y - t.y);
+      if (d < nameD) [name, nameD] = [t, d];
+    }
+    const area = name && nearest(name, (a) => isArea(a) && a.y > u.y);
+    if (name && area) out.push(stamp(name, u, area));
   }
   return out;
 }
@@ -181,15 +205,15 @@ export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary
   const hobRooms = new Set(hobs.map((h) => regionAt(map, h)).filter((id) => map.inside(id)));
   const rooms = map.regions.filter((g) => map.inside(g.id) && !printedIn.has(g.id));
   const held = (id: number) => out.filter((t) => t.region === id);
-  const order = (s: Stamp) => (BATH.test(s.name) ? 0 : KITCHEN.test(s.name) ? 1 : 2);
+  const order = (s: Stamp) => (is(BATH, s.name) ? 0 : is(KITCHEN, s.name) ? 1 : 2);
 
   for (const s of out.filter((s) => !s.inside && !OUTDOOR.test(s.name)).sort((a, b) => order(a) - order(b))) {
-    const fits = BATH.test(s.name)
+    const fits = is(BATH, s.name)
       ? (id: number, m2: number) =>
-          m2 < BATH_MAX_M2 && !hobRooms.has(id) && (!sanitary || sanitary.has(id)) && !held(id).some((t) => BATH.test(t.name))
-      : KITCHEN.test(s.name)
+          m2 < BATH_MAX_M2 && !hobRooms.has(id) && (!sanitary || sanitary.has(id)) && !held(id).some((t) => is(BATH, t.name))
+      : is(KITCHEN, s.name)
         ? (id: number) => hobRooms.has(id)
-        : (id: number) => held(id).some((t) => !BATH.test(t.name) && flatOf(t) === flatOf(s));
+        : (id: number) => held(id).some((t) => !is(BATH, t.name) && flatOf(t) === flatOf(s));
     let best: number | null = null, bestD = Infinity;
     for (const g of rooms) {
       if (!fits(g.id, g.m2)) continue;
@@ -251,11 +275,11 @@ export function placeStamps(
   const targetOf = (s: Stamp, id: number): Pt => {
     const g = regions[id];
     if (s.inside) return [s.x, s.y - NAME_BASELINE];
-    if (KITCHEN.test(s.name)) {
+    if (is(KITCHEN, s.name)) {
       const h = hobs.find((h) => regionAt(map, h) === id);
       if (h) return [h[0] + BELOW_HOB[0], h[1] + BELOW_HOB[1]];
-    } else if (LIVING.test(s.name)) return around(furnitureCentre(id) ?? g.c);
-    else if (HALL.test(s.name) && hall) {
+    } else if (is(LIVING, s.name)) return around(furnitureCentre(id) ?? g.c);
+    else if (is(HALL, s.name) && hall) {
       let best: Pt = g.c, bestD = Infinity;
       for (let y = g.box[1]; y <= g.box[3]; y += HALL_STEP)
         for (let x = g.box[0]; x <= g.box[2]; x += HALL_STEP) {

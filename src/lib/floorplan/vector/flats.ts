@@ -1,4 +1,4 @@
-import { BEDROOM, KITCHEN, LIVING, OUTDOOR, flatOf } from "./names";
+import { BEDROOM, KITCHEN, LIVING, OUTDOOR, flatOf, is, known } from "./names";
 import { regionAt, type RoomMap } from "./rooms";
 import type { Stamp } from "./stamps";
 import type { Pt } from "./types";
@@ -17,10 +17,14 @@ const GRAZE_M = 0.3;
 /** Pixel step of the contact scan along a room's edge (px). */
 const SCAN_STEP = 2;
 
-/** Swiss room count: every Zimmer, one for a living area (Wohnen / Essen / Wohnzimmer together), half for the kitchen. */
+/**
+ * Swiss room count: every Zimmer, one for a living area (Wohnen / Essen / Wohnzimmer together), half for the kitchen.
+ * Names the plan does not know (`known`) count for nothing.
+ */
 export function swissRooms(names: string[], hasKitchen: boolean): number {
-  const zi = names.filter((n) => BEDROOM.test(n.trim())).length;
-  const living = names.some((n) => LIVING.test(n)) ? 1 : 0;
+  const ok = names.filter(known);
+  const zi = ok.filter((n) => BEDROOM.test(n.trim())).length;
+  const living = ok.some((n) => LIVING.test(n)) ? 1 : 0;
   return zi + living + (hasKitchen ? 0.5 : 0);
 }
 
@@ -157,7 +161,8 @@ function decide(
  */
 export function flatsOf(
   stamps: Stamp[], map: RoomMap, hobs: Pt[], mPerPt: number,
-): { flats: Flat[]; regionFlat: Record<number, string | "shared"> } {
+): { flats: Flat[]; regionFlat: Record<number, string | "shared">; warnings: string[] } {
+  const warnings: string[] = [];
   const indoor = stamps.filter((s) => s.num !== null && !OUTDOOR.test(s.name.trim()));
   const ids = [...new Set(indoor.map((s) => flatOf(s)!))].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
 
@@ -187,12 +192,13 @@ export function flatsOf(
   const flats = ids.map((id, i): Flat => {
     const mine = indoor.filter((s) => flatOf(s) === id);
     const regions = Object.keys(regionFlat).map(Number).filter((r) => regionFlat[r] === id).sort((a, b) => a - b);
-    const hasKitchen = mine.some((s) => KITCHEN.test(s.name)) || regions.some((r) => hobRegions.has(r));
+    const hasKitchen = mine.some((s) => is(KITCHEN, s.name)) || regions.some((r) => hobRegions.has(r));
     const m2 = mine.reduce((a, s) => a + (s.area ?? 0), 0);
     return {
       id, color: PALETTE[i % PALETTE.length], rooms: swissRooms(mine.map((s) => s.name), hasKitchen),
       m2: Math.round(m2 * 10) / 10, regions,
     };
   });
-  return { flats, regionFlat };
+  for (const s of stamps) if (!known(s.name)) warnings.push(`${s.num ?? ""}: room name '${s.name}' not recognised`);
+  return { flats, regionFlat, warnings };
 }

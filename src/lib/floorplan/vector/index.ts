@@ -151,11 +151,12 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   onStep?.("Recognising the flats");
   await pause();
   const assigned = assignStamps(read, map, hobs, sanitaryRooms(r.fittings, map, hobs, mPerPt));
-  const { flats, regionFlat } = flatsOf(assigned, map, hobs, mPerPt);
+  const { flats, regionFlat, warnings: flatWarnings } = flatsOf(assigned, map, hobs, mPerPt);
   const ink = inkOf([...r.fittings, ...r.furniture, ...r.openings], W, H, cv, P);
   await pause();
   const stamps = placeStamps(assigned, map, ink, furnitureCentreOf(r.furniture, map), hobs);
-  const { measured, warnings } = areaCheck(stamps, map, flats);
+  const { measured, warnings: areaWarnings } = areaCheck(stamps, map, flats);
+  const warnings = [...flatWarnings, ...areaWarnings];
   for (const s of stamps)
     if (s.region === null && !OUTDOOR.test(s.name)) warnings.push(`${`${s.num ?? ""} ${s.name}`.trim()}: no room found`);
   for (const f of flats) if (!f.regions.length) warnings.push(`Wohnung ${f.id}: no room found`);

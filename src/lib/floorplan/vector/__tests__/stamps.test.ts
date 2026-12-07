@@ -90,12 +90,32 @@ describe("readStamps", () => {
       txt("3.1", 105, 118, 8), // too small for a room number
       txt("Balkon", 400, 100),
       txt("12.4", 400, 300), // too far below
-      txt("Wohnküche", 600, 100), // not a stamp name
+      txt("Ankleide", 600, 100), // not a known name, and no room number below it
     ];
     expect(readStamps(texts)).toEqual([
       { name: "wc", num: null, area: 7.25, x: 100, y: 100, region: null, inside: false },
       { name: "Balkon", num: null, area: null, x: 400, y: 100, region: null, inside: false },
     ]);
+  });
+});
+
+describe("readStamps by structure", () => {
+  it("reads a stamp with an unknown name: the name above a room number, the area below it", () => {
+    const texts = [
+      txt("Ankleide", 500, 100), txt("21.7", 506, 118), txt("4.2 m²", 536, 132, 8),
+      txt("Zimmer", 100, 100), txt("21.5", 106, 118), txt("16.6 m", 136, 132, 8),
+    ];
+    const out = readStamps(texts);
+    expect(out.map((s) => [s.name, s.num, s.area])).toEqual([["Zimmer", "21.5", 16.6], ["Ankleide", "21.7", 4.2]]);
+    expect(out[1]).toMatchObject({ x: 500, y: 100, region: null, inside: false });
+  });
+  it("needs the area below the number, and a number printed as large as a room number", () => {
+    const texts = [
+      txt("Ankleide", 500, 100), txt("21.7", 506, 118), // no area
+      txt("Technik", 800, 100), txt("21.8", 806, 118, 8), txt("3.0 m²", 836, 132, 8), // number too small
+      txt("Lager", 1100, 100), txt("4.0 m²", 1136, 108, 8), txt("21.9", 1106, 118), // area above the number
+    ];
+    expect(readStamps(texts)).toEqual([]);
   });
 });
 
@@ -243,6 +263,13 @@ describe("assignStamps", () => {
     // placed: it keeps its printed spot, as a label box whose name baseline is the printed one
     const placed = placeStamps(out, m, new Uint8Array(m.W * m.H), () => null, hobs);
     expect(placed[2]).toEqual({ ...out[2], x: 300, y: 122 });
+  });
+
+  it("treats an outside stamp with an unknown name as any other room, not as a bath", () => {
+    const m = mapOf(320, 220, [{ box: [20, 80, 139, 179], m2: 5 }, { box: [170, 80, 289, 179], m2: 20 }]);
+    const out = assignStamps([stamp("Zimmer", 200, 120, { num: "21.1" }), stamp("Ankleide/Durchgang", 40, 30, { num: "21.7" })], m, []);
+    // as a bath it would take the small room 1; as any other room it finds no room of flat 21 that is free to join
+    expect(out.map((s) => s.region)).toEqual([2, null]);
   });
 
   it("leaves a stamp with nowhere to go unassigned", () => {
