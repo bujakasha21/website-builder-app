@@ -2560,3 +2560,52 @@ button.pg-row, .pg-row > button:first-child { flex: 1; display: flex; align-item
   .wk-map button { width: 16px; height: 16px; margin: -8px 0 0 -8px; font-size: 9px; border-width: 1.5px; }
 }
 /* . */
+/* walk-through v2: the camera walks through the doors (WalkView.tsx) */
+.wk-stage { aspect-ratio: 3 / 2; max-height: 80vh; }
+.wk-layer { position: absolute; inset: 0; overflow: hidden; will-change: transform, opacity, filter; }
+.wk-layer .wk-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+@keyframes wk-breathe { from { transform: scale(1); } to { transform: scale(1.045); } }
+.wk-breathe { animation: wk-breathe 14s ease-in-out infinite alternate; }
+.wk-map { top: 14px; bottom: auto; right: 14px; width: min(22%, 220px); }
+.wk-pin { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 999px; border: 2px solid #fff; background: #8a877f; color: #fff; font-size: 9px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 2px 6px rgb(0 0 0 / 0.3); }
+.wk-pin.seen { background: color-mix(in srgb, var(--accent) 55%, #8a877f); }
+.wk-me { position: absolute; z-index: 3; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 999px; background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent), 0 0 0 8px color-mix(in srgb, var(--accent) 15%, transparent); transition-property: left, top; transition-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
+.wk-nav { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 6; display: flex; justify-content: space-between; gap: 10px; pointer-events: none; }
+.wk-go { pointer-events: auto; display: inline-flex; align-items: center; gap: 10px; min-height: 48px; max-width: 48%; padding: 6px 16px 6px 12px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--surface) 90%, transparent); color: var(--ink); font: inherit; text-align: left; box-shadow: 0 10px 28px -10px rgb(0 0 0 / 0.5); backdrop-filter: blur(8px); cursor: pointer; transition: transform 160ms, background 160ms, opacity 200ms; }
+.wk-go.next { padding: 6px 12px 6px 18px; text-align: right; background: var(--ink); color: #fff; }
+.wk-go span { display: grid; line-height: 1.15; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; }
+.wk-go span, .wk-go span * { white-space: nowrap; text-overflow: ellipsis; }
+.wk-go small { font-size: 11px; font-weight: 500; opacity: 0.65; text-transform: uppercase; letter-spacing: 0.04em; }
+.wk-go:hover:not(:disabled) { transform: translateY(-2px); }
+.wk-go:disabled { opacity: 0.35; cursor: default; }
+.wk-route { position: relative; height: 64px; margin: 14px 28px 6px; }
+.wk-line { position: absolute; left: 0; right: 0; top: 13px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.wk-line i { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition-property: width; transition-timing-function: cubic-bezier(0.45, 0, 0.3, 1); }
+.wk-node { position: absolute; top: 0; transform: translateX(-50%); display: grid; justify-items: center; gap: 6px; padding: 0; border: 0; background: none; cursor: pointer; font: inherit; }
+.wk-node i { width: 30px; height: 30px; border-radius: 999px; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--surface); color: var(--muted); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 14%, transparent); transition: background 300ms, color 300ms, transform 300ms, box-shadow 300ms; position: relative; }
+.wk-node.seen i { background: color-mix(in srgb, var(--accent) 22%, var(--surface)); color: var(--ink); }
+.wk-node.on i { background: var(--accent); color: #fff; transform: scale(1.18); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 25%, transparent); }
+.wk-node span { font-size: 12px; color: var(--muted); white-space: nowrap; max-width: 110px; overflow: hidden; text-overflow: ellipsis; }
+.wk-node.on span { color: var(--ink); font-weight: 600; }
+.wk-node:disabled { cursor: default; }
+.wk-node .wk-dot { position: static; margin: 0; width: 10px; height: 10px; }
+@media (max-width: 640px) {
+  .wk-stage { aspect-ratio: 4 / 3; }
+  .wk-map { width: 30%; top: 8px; right: 8px; }
+  .wk-pin { width: 14px; height: 14px; margin: -7px 0 0 -7px; font-size: 8px; border-width: 1.5px; }
+  .wk-go { min-height: 42px; padding: 4px 12px 4px 8px; }
+  .wk-go.next { padding: 4px 8px 4px 12px; }
+  .wk-go span { font-size: 12.5px; }
+  .wk-route { margin: 12px 18px 4px; }
+  .wk-node span { display: none; }
+  .wk-node.on span { display: block; position: absolute; top: 36px; max-width: 120px; }
+}
+@media (prefers-reduced-motion: reduce) { .wk-breathe { animation: none; } .wk-me, .wk-line i { transition-duration: 1ms !important; } }
+/* . */
+/* . */
+/* the label column is as wide as the button, so long room names end in "…" and "NEXT" stays whole */
+.wk-go span { grid-template-columns: minmax(0, 1fr); }
+.wk-go span > * { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 640px) { .wk-node span, .wk-node.on span { display: none; } .wk-route { height: 40px; } }
+/* . */
+/* . */

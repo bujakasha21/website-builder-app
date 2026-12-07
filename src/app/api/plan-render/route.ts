@@ -12,36 +12,33 @@ const MODEL = () => process.env.GEMINI_PLAN_MODEL || "gemini-3-pro-image";
 export type PlanRenderMode = "2d-furn" | "2d-empty" | "3d-furn" | "3d-empty" | "photo-furn" | "photo-empty" | "angle-furn" | "angle-empty" | "walk-furn" | "walk-empty" | "fix";
 const MODES: PlanRenderMode[] = ["2d-furn", "2d-empty", "3d-furn", "3d-empty", "photo-furn", "photo-empty", "angle-furn", "angle-empty", "walk-furn", "walk-empty", "fix"];
 
-/** one stop of the live walk-through, as the studio sends it */
-export type WalkShot = { name: string; area?: string | null; step: number; total: number; sees?: string; outdoor?: boolean; small?: boolean; prev?: string | null };
+/** one stop of the live walk-through, as the studio sends it: what the photo shows was planned on the 2D plan */
+export type WalkShot = { name: string; area?: string | null; step: number; total: number; left?: string; ahead?: string; right?: string; near?: string; outdoor?: boolean; small?: boolean; prev?: string | null };
 
 /**
- * The live walk-through: one photo from INSIDE the apartment, at a person's eye height, made from the finished 3D.
- * Picture 1 is the 3D with a red camera marker (where the visitor stands and looks); picture 2 the architect's plan
- * (the truth for openings); picture 3, when sent, a finished room of the walk that this one must match exactly.
+ * The live walk-through: one real photograph from INSIDE the apartment at a person's eye height.
+ * The main picture is the Gemini 3D zoomed in on this room (how everything looks); picture 2 is the 2D plan of the
+ * room seen from above with the camera drawn on (where it stands and looks); picture 3, when sent, the first room of
+ * the walk, which this one must match. The composition (left / ahead / right) comes from the plan, said out loud.
  */
 function walkPrompt(empty: boolean, styleText: string, look: string, w: WalkShot, match: boolean) {
-  const lens = w.small ? "20 mm" : "24 mm";
   const room = `${w.name}${w.area ? ` (${w.area})` : ""}`;
   const contents = empty
-    ? "The apartment is EMPTY: no loose furniture, rugs or decoration; only what is built in and shown in picture 1 (kitchen units with hob and sink, sanitary fixtures, built-in wardrobes)."
-    : `Every object of this room in picture 1 is in the photo, in the same place, size, shape, colour and material: nothing is added, removed, moved or swapped with another room. Interior style: ${styleText}.${look} ${TV}`;
+    ? "The apartment is EMPTY: no loose furniture, rugs or decoration; only what is built in (kitchen units with hob and sink, sanitary fixtures, built-in wardrobes)."
+    : `Furniture, fabrics, wood tones and colours exactly as in picture 1, nothing added or removed. Interior style: ${styleText}.${look}`;
   return [
-    `You are an architectural photographer making a LIVE WALK-THROUGH of one apartment for a premium Swiss real-estate brochure. This is photo ${w.step} of ${w.total}: ${room}${w.prev ? `, entered from the ${w.prev}` : ""}. Take ONE real photograph from INSIDE the apartment, as a person standing in it sees it.`,
-    "PICTURE 1 is the finished 3D model of THIS apartment seen from above. A red camera marker is drawn on it: the red dot is exactly where the person stands, the red cone shows where they look. The marker is only a guide: never draw it, never draw any red dot, cone, arrow or line.",
-    "PICTURE 2 is the architect's floor plan: the ONLY truth for walls, windows, glass doors and doors. An opening exists only where it draws one, at the same place and width; every other wall is solid without any window.",
-    ...(match ? ["PICTURE 3 is a finished photo of ANOTHER room of this same apartment. Everything both photos share must be IDENTICAL: floor material and its colour, wall colour, ceiling, door leaves, window and glass-door frames, wood tones, fabrics and colours of the furniture, the plants and pots, the light and the colour grading. If picture 3 shows part of this room through an opening, it looks the same here."] : []),
-    `WHAT THE PHOTO SHOWS (planned on picture 1, it must hold): ${w.sees || "the room as seen from the marker, looking along the cone, with its furniture and fixtures in view"}.`,
-    `CAMERA: a person standing at the red dot holds the camera at eye height, exactly 1.70 m above the floor, level, looking along the red cone. Full-frame camera with a ${lens} rectilinear lens at f/8: everything sharp, all vertical lines perfectly vertical and parallel (two-point perspective, no tilt, no fisheye, no wide-angle bending). The floor is seen in perspective from standing height; table tops and kitchen counters are seen slightly from above, never from above like a plan. Never a top-down, bird's-eye or dollhouse view.`,
-    "TRUE HUMAN SCALE: ceiling about 2.50 m high, flat and white; doors 2.0–2.1 m high and 0.8–0.9 m wide; kitchen counter 0.9 m high; dining table 0.75 m; sofa seat 0.45 m with backrest 0.8 m; bed 0.5 m; washbasin 0.85 m; bathtub 0.55 m. The room keeps the size and proportions it has in picture 1 and its area as given; nothing looks bigger, smaller or stretched.",
+    `Photograph ${room} of this apartment for a premium Swiss real-estate brochure: ONE real photograph taken by a person standing in the room. This is photo ${w.step} of ${w.total} of a walk-through${w.prev ? `; the visitor has just come from the ${w.prev}` : ""}.`,
+    "PICTURE 1 (this image) is the 3D model of the apartment, zoomed in on this room: it shows exactly what is in the room and what everything looks like – furniture, kitchen, fixtures, floor, walls, doors and glass doors.",
+    "PICTURE 2 is the same room on the floor plan seen from above. The red dot is where the person stands, the red cone is the direction they look. It decides the camera position and what is on the left and right. The marker is only a guide: never draw a dot, cone, arrow or line.",
+    ...(match ? ["PICTURE 3 is a finished photo of another room of this same apartment. Everything they share must be identical: floor and its colour, wall colour, ceiling and downlights, door leaves and frames, window and glass-door frames, wood tones, fabrics, light and colour grading."] : []),
+    `THE PHOTO SHOWS, seen from the red dot along the cone:${w.left ? `\nLEFT: ${w.left}.` : ""}${w.ahead ? `\nSTRAIGHT AHEAD: ${w.ahead}.` : ""}${w.right ? `\nRIGHT: ${w.right}.` : ""}${w.near && !/^nothing/i.test(w.near) ? `\nCLOSE TO THE CAMERA, cut by the frame: ${w.near}.` : ""}\nEvery object stays on the side named here and in the place picture 2 draws it. Nothing is mirrored, swapped or moved to another wall.`,
+    `CAMERA: a person's eye height, 1.60–1.70 m above the floor, camera level, ${w.small ? "20 mm" : "24 mm"} full-frame rectilinear lens, f/8, all vertical lines perfectly vertical (two-point perspective, no tilt, no fisheye). The floor is seen in perspective from standing height, never from above like a plan, never a dollhouse or bird's-eye view.`,
+    "REAL SIZES: the room keeps the size and proportions of the plan. Ceiling about 2.5 m, flat and white with small round downlights; doors about 2.05 m high and 0.85 m wide; kitchen counter 0.9 m; dining table 0.75 m; sofa seat 0.45 m; bed 0.5 m; washbasin 0.85 m; bathtub 0.55 m.",
     contents,
     w.outdoor
-      ? "OUTSIDE: this is the terrace or balcony. Real decking boards, the frameless glass railing with a slim top rail, real plants in their pots. Beyond the railing a soft open sky and distant out-of-focus treetops; never invent neighbouring buildings, streets or a view close by. The facade of the apartment with its glass doors exactly as in picture 1 and picture 2, the interior visible through the glass with real reflections."
-      : "WALLS AND LIGHT: complete rooms with real walls, ceiling and skirting; no cut walls. Real oak parquet with grain and plank joints, large-format tiles with fine grout in wet rooms, warm off-white matte walls, slim anthracite frames with real glass, open door leaves with handles and visible thickness.",
-    w.outdoor
-      ? "LIGHT: warm late-afternoon sun, physically correct, soft long shadows of the plants and railing on the decking."
-      : "LIGHT: natural daylight from the windows and glass doors that picture 2 shows for this room, physically correct global illumination, soft contact shadows, gentle bounce light; a room without a window (bathroom, toilet, hall) is lit by small flush ceiling downlights and a light over the mirror. No light source that is not there.",
-    "Photorealistic interior photography as in an architecture magazine, true colours, natural white balance, slight film-like tonal richness. NO text, NO labels, NO numbers, NO people, NO marker. NOT a render look, NOT an illustration, NOT plastic CGI.",
+      ? "OUTSIDE: standing on the terrace and looking at the white facade with its sliding glass doors exactly where the plan draws them; through the glass the furnished rooms behind them. Real decking boards with gaps, frameless glass railing with a slim top rail, plants in round stone pots. Beyond the railing a soft open sky and distant out-of-focus trees; no invented neighbouring buildings close by. Warm late-afternoon sun, long soft shadows."
+      : "Complete room: real walls, ceiling and skirting, nothing cut open. Real oak parquet with grain and plank joints, large-format tiles with fine grout in wet rooms, matte warm-white walls, slim anthracite frames with real glass, wooden door leaves with chrome handles. Daylight only through the glass doors and windows the plan shows (warm late-afternoon sun falling across the floor and walls); a room without a window (bathroom, toilet, hall) is lit by its ceiling downlights and a light over the mirror.",
+    "Photorealistic interior photograph as in an architecture magazine: natural colours and white balance, soft contact shadows, gentle bounce light, true materials. NO text, NO labels, NO numbers, NO people, NO marker. NOT a render look, NOT an illustration, NOT plastic CGI.",
   ].join("\n\n");
 }
 
@@ -170,7 +167,7 @@ function walkOf(w?: Partial<WalkShot>): WalkShot | undefined {
   if (!w) return undefined;
   const t = (v: unknown, n: number) => String(v ?? "").replace(/[“”"\n\r]/g, " ").slice(0, n).trim();
   const num = (v: unknown, d: number) => (Number.isInteger(v) && (v as number) > 0 && (v as number) < 50 ? (v as number) : d);
-  return { name: t(w.name, 60) || "Room", area: w.area ? t(w.area, 20) : null, step: num(w.step, 1), total: num(w.total, 1), sees: t(w.sees, 700), outdoor: !!w.outdoor, small: !!w.small, prev: w.prev ? t(w.prev, 60) : null };
+  return { name: t(w.name, 60) || "Room", area: w.area ? t(w.area, 20) : null, step: num(w.step, 1), total: num(w.total, 1), left: t(w.left, 320), ahead: t(w.ahead, 320), right: t(w.right, 320), near: t(w.near, 220), outdoor: !!w.outdoor, small: !!w.small, prev: w.prev ? t(w.prev, 60) : null };
 }
 
 /** Gemini only takes a few fixed aspect ratios: pick the one closest to the input picture */

@@ -7,8 +7,16 @@
 
 export type WalkRoom = { name: string; label?: string; area: string | null; box: [number, number, number, number] };
 export type Pt = [number, number];
-/** one photo of the walk: the room, where the camera stands and where it looks (both 0–1 in the 3D picture) */
-export type WalkStop = { id: string; name: string; area: string | null; room: number; from: Pt; to: Pt; sees?: string; img?: string; busy?: boolean; since?: number; error?: string; prev?: string };
+/**
+ * One photo of the walk: the room, where the camera stands and where it looks (both 0–1 on the 2D plan), what the
+ * photo shows (left, ahead, right, near the camera, planned on the plan), the door to the next room as named on the
+ * plan, and `exit`: where that door is in the finished photo (0–1), which the camera walks into on the way on.
+ */
+export type WalkStop = {
+  id: string; name: string; area: string | null; room: number; from: Pt; to: Pt;
+  left?: string; ahead?: string; right?: string; near?: string; door?: string; exit?: Pt;
+  img?: string; busy?: boolean; since?: number; error?: string; prev?: string;
+};
 
 const test = (s: string, re: RegExp) => re.test(s.toLowerCase());
 const SKIP = /\b(hall|corridor|korridor|flur|entr(y|ance|ée|ee)|diele|vorplatz|reduit|réduit|storage|abstell|technik|technical|keller|cellar|garderobe|cloak|closet|lift|stair|treppe|schacht|shaft|laundry|waschk)/;

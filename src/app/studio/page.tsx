@@ -159,23 +159,41 @@ function on3d(w: number, h: number, p: Pt): Pt {
   return [l.x, l.y];
 }
 
-/** the 3D with the camera drawn on: a red dot where the visitor stands and a red cone where they look */
-async function markerShot(src: string, from: Pt, to: Pt) {
+type Box01 = [number, number, number, number];
+/** a box (0–1) grown by `pad` of its size on every side, at least `min` wide and high, kept inside the picture */
+function grow(b: Box01, pad: number, min = 0.3): Box01 {
+  let w = Math.max(b[2] - b[0], 0.001) * (1 + 2 * pad), h = Math.max(b[3] - b[1], 0.001) * (1 + 2 * pad);
+  w = Math.min(1, Math.max(min, w)); h = Math.min(1, Math.max(min, h));
+  const cx = Math.min(1 - w / 2, Math.max(w / 2, (b[0] + b[2]) / 2)), cy = Math.min(1 - h / 2, Math.max(h / 2, (b[1] + b[3]) / 2));
+  return [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2];
+}
+
+/**
+ * A part of a picture, enlarged (the room the photo is taken in), optionally with the camera drawn on: a red dot
+ * where the visitor stands and a red cone where they look (points 0–1 of the whole picture).
+ */
+async function roomCrop(src: string, box: Box01, cam?: { from: Pt; to: Pt }) {
   const img = await loadImg(src);
-  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const sx = box[0] * img.width, sy = box[1] * img.height, sw = (box[2] - box[0]) * img.width, sh = (box[3] - box[1]) * img.height;
+  const k = 1600 / Math.max(sw, sh);
   const c = document.createElement("canvas");
-  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.width = Math.round(sw * k); c.height = Math.round(sh * k);
   const g = c.getContext("2d")!;
-  g.drawImage(img, 0, 0, c.width, c.height);
-  const [x0, y0] = [from[0] * c.width, from[1] * c.height], [x1, y1] = [to[0] * c.width, to[1] * c.height];
-  const a = Math.atan2(y1 - y0, x1 - x0), len = Math.max(c.width * 0.07, Math.min(Math.hypot(x1 - x0, y1 - y0), c.width * 0.16)), r = c.width * 0.012;
-  g.fillStyle = "rgba(230,30,30,0.38)"; g.strokeStyle = "rgba(220,20,20,0.95)"; g.lineWidth = Math.max(2, c.width * 0.003);
-  g.beginPath(); g.moveTo(x0, y0); g.arc(x0, y0, len, a - 0.45, a + 0.45); g.closePath(); g.fill(); g.stroke();
-  g.beginPath(); g.arc(x0, y0, r, 0, Math.PI * 2); g.fillStyle = "#e01414"; g.fill(); g.lineWidth = r * 0.45; g.strokeStyle = "#fff"; g.stroke();
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  if (cam) {
+    const P = (p: Pt): Pt => [((p[0] * img.width) - sx) * k, ((p[1] * img.height) - sy) * k];
+    const [x0, y0] = P(cam.from), [x1, y1] = P(cam.to);
+    const a = Math.atan2(y1 - y0, x1 - x0), len = Math.max(c.width * 0.12, Math.min(Math.hypot(x1 - x0, y1 - y0), c.width * 0.3)), r = c.width * 0.018;
+    g.fillStyle = "rgba(230,30,30,0.35)"; g.strokeStyle = "rgba(220,20,20,0.95)"; g.lineWidth = Math.max(2, c.width * 0.004);
+    g.beginPath(); g.moveTo(x0, y0); g.arc(x0, y0, len, a - 0.5, a + 0.5); g.closePath(); g.fill(); g.stroke();
+    g.beginPath(); g.arc(x0, y0, r, 0, Math.PI * 2); g.fillStyle = "#e01414"; g.fill(); g.lineWidth = r * 0.45; g.strokeStyle = "#fff"; g.stroke();
+  }
   return c.toDataURL("image/jpeg", 0.9);
 }
 
-/** the 3D with numbered dots on the rooms of the route, for the walk planner */
+/** a plan picture with numbered red dots on the rooms of the route, for the walk planner */
 async function numberedShot(src: string, pts: Pt[]) {
   const img = await loadImg(src);
   const k = Math.min(1, 1536 / Math.max(img.width, img.height));
@@ -417,20 +435,21 @@ export default function AiPlanStudio() {
     patch((x) => { const list = [...(x.walk?.[kind] ?? [])]; if (!list[i]) return x; list[i] = fn(list[i]); return { ...x, walk: { ...x.walk, [kind]: list } }; });
 
   /**
-   * The live walk-through from the finished 3D: the rooms of the 2D are put in walking order (terrace, living and
-   * kitchen, bathroom, toilet, rooms), Gemini plans where a visitor stands and looks in each, and every room is
-   * photographed at eye height. The first room inside sets the look; all others get it as a reference to match.
+   * The live walk-through. The ROUTE and the LAYOUT come from the floor plan: the rooms of the 2D are put in walking
+   * order (terrace, living and kitchen, bathroom, toilet, rooms), and Gemini plans on the 2D seen from above (plus
+   * the architect's plan) where the visitor stands and looks and what is left, ahead and right. The LOOK comes from
+   * the Gemini 3D: every photo gets the 3D zoomed in on its room. The first room inside sets the look for the rest.
+   * After each photo, the door to the next room is found in it, so the viewer's camera can walk through it.
    * `only` makes one room again (matched to a finished room of the walk).
    */
   async function renderWalk(kind: Kind, only?: number) {
     let x = live.current; if (!x || walkPrep) return;
     setWalkErr(null);
-    const k3 = `3d-${kind}` as "3d-furn" | "3d-empty";
+    const k3 = `3d-${kind}` as "3d-furn" | "3d-empty", k2 = `2d-${kind}` as "2d-furn" | "2d-empty";
     const fail = (text: string) => { setWalkPrep(null); setWalkErr({ kind, text }); };
     const since = Date.now();
     if (only === undefined) {
-      if (!x.slots[`2d-${kind}`]?.img) return fail("The walk-through is made from the 3D, and the 3D from the 2D plan. Waiting for the 2D …");
-      // the whole walk again: start clean
+      if (!x.slots[k2]?.img) return fail("The walk-through is made from the 2D plan and the 3D. Waiting for the 2D …");
       patch((y) => ({ ...y, walk: { ...y.walk, [kind]: [] } }));
       if (!x.slots[k3]?.img) { setWalkPrep({ kind, text: "Making the 3D model first …", since }); await render3d(k3); x = live.current!; }
       if (!x.slots[k3]?.img) return fail(x.slots[k3]?.error ?? "The 3D could not be made, so the walk-through has nothing to start from.");
@@ -439,62 +458,75 @@ export default function AiPlanStudio() {
       if (!rooms.length) return fail("No rooms were found on the 2D plan, so there is no route. Open 2D and use “Find rooms”, then try again.");
       const order = walkOrder(rooms);
       if (!order.length) return fail("None of the rooms on the plan can be walked through (only hall or storage was found).");
-      // centres and boxes of the rooms in the 3D picture; the fallback camera stands on the side of the room before
-      const p2 = await loadImg(x.slots["2d-furn"]?.img ?? x.slots[`2d-${kind}`]!.img!);
-      const at = (pt: Pt) => on3d(p2.width, p2.height, pt);
-      const centres = order.map((ri) => at([(rooms![ri].box[0] + rooms![ri].box[2]) / 2, (rooms![ri].box[1] + rooms![ri].box[3]) / 2]));
-      const boxes = order.map((ri) => { const b = rooms![ri].box, a = at([b[0], b[1]]), c = at([b[2], b[3]]); return [[Math.min(a[0], c[0]), Math.min(a[1], c[1])], [Math.max(a[0], c[0]), Math.max(a[1], c[1])]] as [Pt, Pt]; });
+      // camera points live on the 2D plan (0–1); the fallback stands on the side of the room before
+      const centres = order.map((ri): Pt => [(rooms![ri].box[0] + rooms![ri].box[2]) / 2, (rooms![ri].box[1] + rooms![ri].box[3]) / 2]);
+      const boxes = order.map((ri): [Pt, Pt] => [[rooms![ri].box[0] + 0.01, rooms![ri].box[1] + 0.01], [rooms![ri].box[2] - 0.01, rooms![ri].box[3] - 0.01]]);
       const stops: WalkStop[] = order.map((ri, k) => ({ id: `${ri}-${k}-${since}`, name: rooms![ri].name, area: rooms![ri].area, room: ri, ...fallbackCamera(centres, k, boxes[k]), busy: true, since }));
       patch((y) => ({ ...y, walk: { ...y.walk, [kind]: stops } }));
       setSel(0);
-      // the planner looks at the 3D and decides where each photo is taken; without it the fallback camera is used
-      setWalkPrep({ kind, text: "Planning the walk through the rooms …", since });
+      setWalkPrep({ kind, text: "Planning the walk on the floor plan …", since });
       try {
-        const plan = await post<{ stops: WalkPlanStop[] }>("/api/plan-walk", { image: await numberedShot(x.slots[k3]!.img!, centres), stops: stops.map((st) => ({ name: st.name, area: st.area })) });
+        const plan = await post<{ stops: WalkPlanStop[] }>("/api/plan-walk", { mode: "plan", image: await numberedShot(x.slots["2d-furn"]?.img ?? x.slots[k2]!.img!, centres), plan: await planRef(x), stops: stops.map((st) => ({ name: st.name, area: st.area })) });
         spend(COST_ROOMS);
-        plan.stops.forEach((ps) => { if (ps.n >= 1 && ps.n <= stops.length) updStop(kind, ps.n - 1, (st) => ({ ...st, from: ps.stand, to: ps.look, sees: ps.sees })); });
-      } catch { /* the fallback camera stays */ }
+        plan.stops.forEach((ps) => { if (ps.n >= 1 && ps.n <= stops.length) updStop(kind, ps.n - 1, (st) => ({ ...st, from: ps.stand, to: ps.look, left: ps.left, ahead: ps.ahead, right: ps.right, near: ps.near, door: ps.door })); });
+      } catch { /* the fallback camera stays; the photo then relies on the plan picture alone */ }
       setWalkPrep(null);
     }
     x = live.current!;
     const list = x.walk?.[kind] ?? [];
-    const look = x.slots[k3]?.img; if (!look || !list.length) return;
-    const plan = await planRef(x);
+    const look = x.slots[k3]?.img, flat = x.slots["2d-furn"]?.img ?? x.slots[k2]?.img, rooms = x.slots["2d-furn"]?.rooms ?? [];
+    if (!look || !flat || !list.length) return;
+    const p2 = await loadImg(flat);
+    // where the room lies in the 3D picture: its 2D corners seen at the 3D's camera
+    const box3d = (b: Box01): Box01 => { const pts = [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map((q) => on3d(p2.width, p2.height, q as Pt)); return [Math.min(...pts.map((q) => q[0])), Math.min(...pts.map((q) => q[1])), Math.max(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[1]))]; };
     const shoot = async (i: number, match?: string) => {
       const st = live.current?.walk?.[kind]?.[i]; if (!st) return undefined;
+      const room = rooms[st.room];
       updStop(kind, i, (o) => ({ ...o, busy: true, since: Date.now(), error: undefined }));
       try {
-        const total = live.current!.walk![kind]!.length;
+        const all = live.current!.walk![kind]!, total = all.length;
         const area = parseFloat(String(st.area ?? "").replace(",", "."));
+        const b2: Box01 = room ? room.box : [0, 0, 1, 1];
+        const [main, cam] = await Promise.all([roomCrop(look, grow(box3d(b2), 0.28, 0.32)), roomCrop(flat, grow(b2, 0.35, 0.3), { from: st.from, to: st.to })]);
         const img = await render({
-          image: await markerShot(look, st.from, st.to), refs: match ? [plan, await small(match)] : [plan], mode: `walk-${kind}`, ratio: 16 / 9, styleId: x!.styleId, style: x!.style,
-          walk: { name: st.name, area: st.area, step: i + 1, total, sees: st.sees, outdoor: rankOf(st) === 0, small: area > 0 && area < 4, prev: i > 0 ? live.current!.walk![kind]![i - 1]?.name : null },
+          image: main, refs: match ? [cam, await small(match)] : [cam], mode: `walk-${kind}`, ratio: 3 / 2, styleId: x!.styleId, style: x!.style,
+          walk: { name: st.name, area: st.area, step: i + 1, total, left: st.left, ahead: st.ahead, right: st.right, near: st.near, outdoor: rankOf(st) === 0, small: area > 0 && area < 4, prev: i > 0 ? all[i - 1]?.name : null },
         });
         spend(COST_IMG);
-        updStop(kind, i, (o) => ({ ...o, busy: false, img, prev: undefined, error: undefined }));
+        updStop(kind, i, (o) => ({ ...o, busy: false, img, prev: undefined, error: undefined, exit: undefined }));
+        findExit(kind, i);
         return img;
       } catch (e) { updStop(kind, i, (o) => ({ ...o, busy: false, error: (e as Error).message })); return undefined; }
     };
-    // the first room inside (usually the living room) sets the look; the terrace and the rest match it
     const anchor = Math.max(0, list.findIndex((st) => (rankOf(st) ?? 5) >= 1));
     if (only !== undefined) { await shoot(only, list.find((st, j) => j !== only && st.img && !st.busy)?.img); return; }
     const first = await shoot(anchor);
     const rest = list.map((_, i) => i).filter((i) => i !== anchor);
-    // two at a time, so a free or small Gemini quota is not flooded
     for (let j = 0; j < rest.length; j += 2) await Promise.all(rest.slice(j, j + 2).map((i) => shoot(i, first)));
+  }
+  /** where, in a finished room photo, the door to the next room is: the viewer's camera walks into it */
+  async function findExit(kind: Kind, i: number) {
+    const list = live.current?.walk?.[kind], st = list?.[i], next = list?.[i + 1];
+    if (!st?.img || !next) return;
+    try {
+      const r = await post<{ exit: Pt | null }>("/api/plan-walk", { mode: "exit", image: await small(st.img), next: next.name, door: st.door });
+      spend(COST_ROOMS);
+      if (r.exit) updStop(kind, i, (o) => (o.img === st.img ? { ...o, exit: r.exit! } : o));
+    } catch { /* the camera then walks to the middle of the photo */ }
   }
   /** a correction of one room of the walk; Undo brings the photo before it back */
   async function fixStop(kind: Kind, i: number, text: string) {
     const st = live.current?.walk?.[kind]?.[i]; if (!st?.img || st.busy) return false;
     updStop(kind, i, (o) => ({ ...o, busy: true, since: Date.now(), error: undefined }));
     try {
-      const img = await render({ image: st.img, mode: "fix", fix: `${text} Keep the eye-level camera (1.70 m), the same view, room, furniture and light.`, ratio: 16 / 9 });
+      const img = await render({ image: st.img, mode: "fix", fix: `${text} Keep the eye-level camera (1.70 m), the same view, room, furniture and light.`, ratio: 3 / 2 });
       spend(COST_IMG);
-      updStop(kind, i, (o) => ({ ...o, busy: false, img, prev: st.img }));
+      updStop(kind, i, (o) => ({ ...o, busy: false, img, prev: st.img, exit: undefined }));
+      findExit(kind, i);
       return true;
     } catch (e) { updStop(kind, i, (o) => ({ ...o, busy: false, error: (e as Error).message })); return false; }
   }
-  const undoStop = (kind: Kind, i: number) => updStop(kind, i, (o) => (o.prev ? { ...o, img: o.prev, prev: undefined, error: undefined } : o));
+  const undoStop = (kind: Kind, i: number) => { updStop(kind, i, (o) => (o.prev ? { ...o, img: o.prev, prev: undefined, error: undefined, exit: undefined } : o)); findExit(kind, i); };
 
   /** shots made before the rooms were known get the sizes now, no new render needed (the geometry is ours) */
   async function labelShots() {
