@@ -113,12 +113,21 @@ export function sortRoles(page: VectorPage): Roles {
   return out;
 }
 
+/** The plan's scale from its "1:NN" texts: the most frequent one (a "Detail 1:10" is printed once); a tie goes to the largest print. */
 export function scaleOf(texts: VText[]): number | null {
+  const seen = new Map<number, { n: number; size: number }>();
   for (const t of texts) {
     const m = /^1\s*:\s*(\d{2,4})$/.exec(t.str.trim());
-    if (m) return Number(m[1]);
+    if (!m) continue;
+    const k = Number(m[1]), v = seen.get(k) ?? { n: 0, size: 0 };
+    seen.set(k, { n: v.n + 1, size: Math.max(v.size, t.size) });
   }
-  return null;
+  let best: number | null = null;
+  for (const [k, v] of seen) {
+    const b = best === null ? null : seen.get(best)!;
+    if (!b || v.n > b.n || (v.n === b.n && v.size > b.size)) best = k;
+  }
+  return best;
 }
 
 export const isCad = (r: Roles): boolean => r.cut.length >= 20;

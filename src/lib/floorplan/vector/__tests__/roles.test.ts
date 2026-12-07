@@ -106,6 +106,13 @@ describe("scaleOf / isCad", () => {
     expect(scaleOf([{ str: "1 : 100", x: 0, y: 0, size: 9 }])).toBe(100);
     expect(scaleOf([])).toBeNull();
   });
+  it("takes the most frequent scale, not the first one printed", () => {
+    const t = (str: string, size = 9) => ({ str, x: 0, y: 0, size });
+    expect(scaleOf([t("1:10"), t("1:50"), t("Zimmer"), t("1:50")])).toBe(50);
+    // a tie goes to the larger print
+    expect(scaleOf([t("1:10", 8), t("1:100", 14)])).toBe(100);
+    expect(scaleOf([t("1:100", 14), t("1:10", 8)])).toBe(100);
+  });
   it("needs 20 cut polygons for a CAD plan", () => {
     const r = (n: number) => ({ cut: new Array(n).fill(null) }) as unknown as Roles;
     expect(isCad(r(19))).toBe(false);
