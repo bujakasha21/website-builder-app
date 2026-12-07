@@ -60,8 +60,22 @@ const polyArea = (p: Pt[]) => {
 describe.skipIf(!napi)("findRooms", () => {
   const want = 190 * 140 * M_PER_PT_50 ** 2;
 
-  it("tells two rooms apart through a door opening and grows them back into it", () => {
-    const m = findRooms(twoRooms(1), 510, 260, M_PER_PT_50, cv, P());
+  it("yields to the event loop between its phases, so the page does not freeze", async () => {
+    let turns = 0, on = true;
+    const loop = () => {
+      turns++;
+      if (on) setTimeout(loop);
+    };
+    setTimeout(loop);
+    const m = await findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
+    on = false;
+    expect(rooms(m)).toHaveLength(2);
+    // raster | first dilation | second dilation | label | grow | pockets | trace
+    expect(turns).toBeGreaterThanOrEqual(6);
+  });
+
+  it("tells two rooms apart through a door opening and grows them back into it", async () => {
+    const m = await findRooms(twoRooms(1), 510, 260, M_PER_PT_50, cv, P());
     expect(m.W).toBe(510);
     expect(m.H).toBe(260);
     expect(m.lab).toHaveLength(510 * 260);
@@ -71,8 +85,8 @@ describe.skipIf(!napi)("findRooms", () => {
     for (const g of m.regions) expect(g.id).toBe(m.regions.indexOf(g));
   });
 
-  it("marks the wall cut, but not the door leaf and arc strokes", () => {
-    const m = findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
+  it("marks the wall cut, but not the door leaf and arc strokes", async () => {
+    const m = await findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
     const o = 50;
     expect(m.cut).toHaveLength(510 * 260);
     expect(m.cut![(o + 100) * 510 + o + 405]).toBe(1); // inside the outer wall (x 400-410)
@@ -81,8 +95,8 @@ describe.skipIf(!napi)("findRooms", () => {
     expect(m.cut![(o + 75) * 510 + o + 205]).toBe(0); // in the door opening
   });
 
-  it("joins the pocket cut off by a door leaf to a room", () => {
-    const m = findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
+  it("joins the pocket cut off by a door leaf to a room", async () => {
+    const m = await findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
     const rs = rooms(m);
     expect(rs).toHaveLength(2);
     for (const g of m.regions) expect(g.m2).toBeGreaterThan(1.5);
@@ -91,11 +105,11 @@ describe.skipIf(!napi)("findRooms", () => {
     expect(Math.abs(sum - 2 * want) / (2 * want)).toBeLessThan(0.05);
   });
 
-  it("joins a small enclosed pocket to the room around it", () => {
+  it("joins a small enclosed pocket to the room around it", async () => {
     const r = twoRooms(1);
     const sq: Pt[] = [[100, 100], [162, 100], [162, 162], [100, 162], [100, 100]];
     r.openings = [path("M" + sq.map((p) => p.join(" ")).join("L"), sq, { stroke: "#000000" })];
-    const m = findRooms(r, 510, 260, M_PER_PT_50, cv, P());
+    const m = await findRooms(r, 510, 260, M_PER_PT_50, cv, P());
     const rs = rooms(m);
     expect(rs).toHaveLength(2);
     for (const g of m.regions) expect(g.m2).toBeGreaterThan(1.5);
@@ -104,8 +118,8 @@ describe.skipIf(!napi)("findRooms", () => {
     expect(Math.abs(m.regions[room1].m2 - want) / want).toBeLessThan(0.05);
   });
 
-  it("traces each room's outline with the room's area", () => {
-    const m = findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
+  it("traces each room's outline with the room's area", async () => {
+    const m = await findRooms(twoRooms(1, true), 510, 260, M_PER_PT_50, cv, P());
     for (const g of rooms(m)) {
       expect(g.poly.length).toBeGreaterThanOrEqual(4);
       const a = polyArea(g.poly) * M_PER_PT_50 ** 2;
@@ -121,12 +135,12 @@ describe.skipIf(!napi)("findRooms", () => {
     }
   });
 
-  it("works in metres: the same rooms on a 1:100 plan", () => {
-    const m = findRooms(twoRooms(0.5), 255, 130, 2 * M_PER_PT_50, cv, P());
+  it("works in metres: the same rooms on a 1:100 plan", async () => {
+    const m = await findRooms(twoRooms(0.5), 255, 130, 2 * M_PER_PT_50, cv, P());
     const rs = rooms(m);
     expect(rs).toHaveLength(2);
     for (const g of rs) expect(Math.abs(g.m2 - want) / want).toBeLessThan(0.05);
-    const leaf = findRooms(twoRooms(0.5, true), 255, 130, 2 * M_PER_PT_50, cv, P());
+    const leaf = await findRooms(twoRooms(0.5, true), 255, 130, 2 * M_PER_PT_50, cv, P());
     expect(rooms(leaf)).toHaveLength(2);
     for (const g of leaf.regions) expect(g.m2).toBeGreaterThan(1.5);
   });
@@ -144,8 +158,8 @@ describe("regionAt", () => {
 });
 
 describe.skipIf(!napi)("stairsFromHead", () => {
-  it("keeps head paths inside the building that touch a room", () => {
-    const m = findRooms(twoRooms(1), 510, 260, M_PER_PT_50, cv, P());
+  it("keeps head paths inside the building that touch a room", async () => {
+    const m = await findRooms(twoRooms(1), 510, 260, M_PER_PT_50, cv, P());
     const line = (a: Pt, b: Pt) => path(`M${a.join(" ")}L${b.join(" ")}`, [a, b], { layer: "800 Plankopf", stroke: "#000" });
     const inRoom = line([100, 100], [150, 150]);
     const onWall = line([255, 55], [300, 120]); // starts on the shared wall, ends in room 2
@@ -160,7 +174,7 @@ describe.skipIf(!napi || !existsSync(FIX))("findRooms on the Archicad plan", () 
   it("finds the 15 rooms, the two open-plan areas largest", async () => {
     const p = await extractPage(new Uint8Array(readFileSync(FIX)), pdfjs);
     const mPerPt = (scaleOf(p.texts)! * 0.0254) / 72;
-    const m = findRooms(sortRoles(p), Math.ceil(p.W), Math.ceil(p.H), mPerPt, cv, P());
+    const m = await findRooms(sortRoles(p), Math.ceil(p.W), Math.ceil(p.H), mPerPt, cv, P());
     const rs = rooms(m).sort((a, b) => b.m2 - a.m2);
     expect(rs.length).toBeGreaterThanOrEqual(14);
     expect(rs.length).toBeLessThanOrEqual(16);

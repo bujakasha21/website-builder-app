@@ -47,30 +47,47 @@ function rasterWalls(r: Roles, W: number, H: number, cv: CanvasFactory, P: Path2
   return { wall, cut };
 }
 
-/** Dilation with a (2r+1)² box, rows then columns, via prefix sums. */
-function dilate(src: Uint8Array, W: number, H: number, r: number): Uint8Array {
+/**
+ * Dilation (any 1 in the box) or, with `erode`, erosion (only 1s in the box, pixels off the raster ignored) with a
+ * (2r+1)² box, rows then columns, via prefix sums.
+ */
+function boxFilter(src: Uint8Array, W: number, H: number, r: number, erode = false): Uint8Array {
   const tmp = new Uint8Array(W * H);
   const out = new Uint8Array(W * H);
   const pre = new Int32Array(Math.max(W, H) + 1);
   for (let y = 0; y < H; y++) {
     const row = y * W;
     for (let x = 0; x < W; x++) pre[x + 1] = pre[x] + src[row + x];
-    for (let x = 0; x < W; x++) tmp[row + x] = pre[Math.min(W, x + r + 1)] - pre[Math.max(0, x - r)] > 0 ? 1 : 0;
+    for (let x = 0; x < W; x++) {
+      const hi = Math.min(W, x + r + 1), lo = Math.max(0, x - r), n = pre[hi] - pre[lo];
+      tmp[row + x] = (erode ? n === hi - lo : n > 0) ? 1 : 0;
+    }
   }
   for (let x = 0; x < W; x++) {
     for (let y = 0; y < H; y++) pre[y + 1] = pre[y] + tmp[y * W + x];
-    for (let y = 0; y < H; y++) out[y * W + x] = pre[Math.min(H, y + r + 1)] - pre[Math.max(0, y - r)] > 0 ? 1 : 0;
+    for (let y = 0; y < H; y++) {
+      const hi = Math.min(H, y + r + 1), lo = Math.max(0, y - r), n = pre[hi] - pre[lo];
+      out[y * W + x] = (erode ? n === hi - lo : n > 0) ? 1 : 0;
+    }
   }
   return out;
 }
 
-const invert = (a: Uint8Array): Uint8Array => a.map((v) => 1 - v);
+/** Yields to the event loop (a macrotask), so the page can paint and take input between long steps. */
+export const pause = () => new Promise<void>((r) => setTimeout(r));
 
-/** Box closing (dilate, then erode) of the walls, plus the walls themselves: openings up to 2r wide are shut. */
-function closeOpenings(wall: Uint8Array, W: number, H: number, r: number): Uint8Array {
-  const closed = invert(dilate(invert(dilate(wall, W, H, r)), W, H, r));
-  for (let i = 0; i < W * H; i++) closed[i] |= wall[i];
-  return closed;
+/** A long loop yields when it has run this long without a break (ms). */
+const SLICE_MS = 50;
+
+/** For long loops: call `due()` often (it is cheap) and `await pause()` when it says so; it then starts a new slice. */
+export function slicer(ms = SLICE_MS): () => boolean {
+  let t = performance.now();
+  return () => {
+    const now = performance.now();
+    if (now - t < ms) return false;
+    t = now;
+    return true;
+  };
 }
 
 /** Calls `f` for each 4-neighbour of pixel i that lies on the raster. */
@@ -82,10 +99,15 @@ function forNeighbours(i: number, W: number, H: number, f: (j: number) => void):
   if (i < W * (H - 1)) f(i + W);
 }
 
-/** 4-connected labelling of the free (not closed) pixels; returns how many regions and which touch the raster border. */
-function label(closed: Uint8Array, W: number, H: number, lab: Int32Array): { count: number; border: boolean[] } {
+/**
+ * 4-connected labelling of the free (not closed) pixels; returns how many regions and which touch the raster border.
+ * The flood fill yields in slices (the outside alone is most of the sheet).
+ */
+async function label(closed: Uint8Array, W: number, H: number, lab: Int32Array): Promise<{ count: number; border: boolean[] }> {
   const queue = new Int32Array(W * H);
   const border: boolean[] = [];
+  const due = slicer();
+  let steps = 0;
   for (let s = 0; s < W * H; s++) {
     if (closed[s] || lab[s] !== -1) continue;
     const id = border.length;
@@ -93,6 +115,7 @@ function label(closed: Uint8Array, W: number, H: number, lab: Int32Array): { cou
     queue[tail++] = s;
     lab[s] = id;
     while (head < tail) {
+      if ((++steps & 0xffff) === 0 && due()) await pause();
       const i = queue[head++];
       const x = i % W, y = (i - x) / W;
       if (x === 0 || y === 0 || x === W - 1 || y === H - 1) touches = true;
@@ -246,23 +269,32 @@ function simplify(ring: Pt[], tol: number): Pt[] {
 }
 
 /**
- * Rooms of a CAD plan: raster the walls and their lines, close door openings to tell rooms apart,
- * label the free areas (touching the raster border = outside), let rooms grow back into the openings,
- * join little pockets to their room and trace each room's outline. `mPerPt` = metres per page point.
+ * Rooms of a CAD plan: raster the walls and their lines, close door openings to tell rooms apart (a box closing:
+ * dilate, then erode, plus the walls themselves – openings up to 2r wide are shut), label the free areas (touching the
+ * raster border = outside), let rooms grow back into the openings, join little pockets to their room and trace each
+ * room's outline. `mPerPt` = metres per page point. Yields to the event loop between these steps (each is one
+ * synchronous block of at most about 150 ms on an A1 sheet).
  */
-export function findRooms(r: Roles, W: number, H: number, mPerPt: number, cv: CanvasFactory, P: Path2DCtor): RoomMap {
+export async function findRooms(r: Roles, W: number, H: number, mPerPt: number, cv: CanvasFactory, P: Path2DCtor): Promise<RoomMap> {
   W = Math.ceil(W);
   H = Math.ceil(H);
   const m2PerPx = mPerPt * mPerPt;
+  const rad = Math.round(CLOSE_RADIUS_M / mPerPt);
   const { wall, cut } = rasterWalls(r, W, H, cv, P);
-  const closed = closeOpenings(wall, W, H, Math.round(CLOSE_RADIUS_M / mPerPt));
+  await pause();
+  const grown = boxFilter(wall, W, H, rad);
+  await pause();
+  const closed = boxFilter(grown, W, H, rad, true);
+  for (let i = 0; i < W * H; i++) closed[i] |= wall[i];
+  await pause();
 
   const lab = new Int32Array(W * H).fill(-1);
-  const { count, border } = label(closed, W, H, lab);
+  const { count, border } = await label(closed, W, H, lab);
+  await pause();
   const before = statsOf(lab, W, count);
   const rooms = border.map((b, k) => !b && before.n[k] * m2PerPx > ROOM_MIN_M2);
-
   growRooms(lab, closed, wall, W, H, (k) => rooms[k]);
+  await pause();
   const st = statsOf(lab, W, count); // after growing, so boxes cover the grown pixels
   mergePockets(lab, W, H, st, (k) => !border[k] && !rooms[k], (k) => rooms[k]);
 
@@ -281,6 +313,7 @@ export function findRooms(r: Roles, W: number, H: number, mPerPt: number, cv: Ca
   }));
   const outside = kept.map((k) => border[k]);
   const inside = (id: number) => id >= 0 && id < regions.length && !outside[id] && regions[id].m2 > ROOM_MIN_M2;
+  await pause();
   for (const g of regions) if (inside(g.id)) g.poly = traceRegion(lab, W, H, g.id, g.box);
   return { W, H, lab, regions, inside, cut };
 }

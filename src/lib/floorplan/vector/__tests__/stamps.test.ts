@@ -346,7 +346,7 @@ describe.skipIf(!napi || !existsSync(FIX))("stamps on the Archicad plan", () => 
     const p = await extractPage(new Uint8Array(readFileSync(FIX)), pdfjs);
     const mPerPt = (scaleOf(p.texts)! * 0.0254) / 72;
     const r = sortRoles(p);
-    const m = findRooms(r, Math.ceil(p.W), Math.ceil(p.H), mPerPt, cv, P());
+    const m = await findRooms(r, Math.ceil(p.W), Math.ceil(p.H), mPerPt, cv, P());
     const hobs = hobsOf(r.fittings, mPerPt);
     expect(hobs).toHaveLength(3);
 

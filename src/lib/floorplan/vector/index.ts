@@ -3,7 +3,7 @@ import { flatsOf, type Flat } from "./flats";
 import { boxOf, type Box } from "./geom";
 import { OUTDOOR } from "./names";
 import { isCad, scaleOf, sortRoles, type Roles } from "./roles";
-import { findRooms, regionAt, stairsFromHead, type CanvasFactory, type Path2DCtor, type RoomMap } from "./rooms";
+import { findRooms, pause, regionAt, stairsFromHead, type CanvasFactory, type Path2DCtor, type RoomMap } from "./rooms";
 import { assignStamps, hobsOf, inkOf, placeStamps, readStamps, sanitaryRooms, type Stamp } from "./stamps";
 import { drawSvg, type Floor, type RoomLabel } from "./svg";
 import type { Pt, VPath, VText } from "./types";
@@ -51,12 +51,11 @@ const SCALES = [10, 20, 25, 50, 100, 200, 250, 500];
 const SCALE_GUESS = 50;
 
 const mPerPtOf = (scale: number) => (scale * 0.0254) / 72;
-const tick = () => new Promise<void>((r) => setTimeout(r));
 const fmt = (v: number) => v.toFixed(1);
 
 /** Scale from the printed areas: rooms measured at 1:50 against the areas of the stamps printed in them, snapped to a usual scale. */
-function scaleFromAreas(r: Roles, texts: VText[], W: number, H: number, cv: CanvasFactory, P: Path2DCtor): number | null {
-  const map = findRooms(r, W, H, mPerPtOf(SCALE_GUESS), cv, P);
+async function scaleFromAreas(r: Roles, texts: VText[], W: number, H: number, cv: CanvasFactory, P: Path2DCtor): Promise<number | null> {
+  const map = await findRooms(r, W, H, mPerPtOf(SCALE_GUESS), cv, P);
   const printed = new Map<number, number>();
   for (const s of assignStamps(readStamps(texts), map, [])) {
     if (s.inside && s.area !== null) printed.set(s.region!, (printed.get(s.region!) ?? 0) + s.area);
@@ -129,7 +128,7 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   const { pdfjs, canvas: cv, Path2D: P, onStep } = deps;
 
   onStep?.("Reading the layers");
-  await tick();
+  await pause();
   const page = await extractPage(data, pdfjs);
   const r = sortRoles(page);
   const read = readStamps(page.texts);
@@ -137,19 +136,24 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   const W = Math.ceil(page.W), H = Math.ceil(page.H);
 
   onStep?.("Finding the rooms");
-  await tick();
-  const scale = scaleOf(page.texts) ?? scaleFromAreas(r, page.texts, W, H, cv, P);
-  if (scale === null) return null;
+  await pause();
+  let scale = scaleOf(page.texts);
+  if (scale === null) {
+    scale = await scaleFromAreas(r, page.texts, W, H, cv, P);
+    if (scale === null) return null;
+    await pause();
+  }
   const mPerPt = mPerPtOf(scale);
-  const map = findRooms(r, W, H, mPerPt, cv, P);
+  const map = await findRooms(r, W, H, mPerPt, cv, P);
   const hobs = hobsOf(r.fittings, mPerPt);
   const stairs = stairsFromHead(r.head, map);
 
   onStep?.("Recognising the flats");
-  await tick();
+  await pause();
   const assigned = assignStamps(read, map, hobs, sanitaryRooms(r.fittings, map, hobs, mPerPt));
   const { flats, regionFlat } = flatsOf(assigned, map, hobs, mPerPt);
   const ink = inkOf([...r.fittings, ...r.furniture, ...r.openings], W, H, cv, P);
+  await pause();
   const stamps = placeStamps(assigned, map, ink, furnitureCentreOf(r.furniture, map), hobs);
   const { measured, warnings } = areaCheck(stamps, map, flats);
   for (const s of stamps)
@@ -157,7 +161,7 @@ export async function cleanPlanFromPdf(data: Uint8Array, deps: CleanPlanDeps): P
   for (const f of flats) if (!f.regions.length) warnings.push(`Wohnung ${f.id}: no room found`);
 
   onStep?.("Drawing");
-  await tick();
+  await pause();
   // the building: the wall cuts' box, grown by every drawn path lying within reach of it (the plan head stays out)
   const core = boxOf(r.cut)!;
   const reach = BUILDING_REACH_M / mPerPt;

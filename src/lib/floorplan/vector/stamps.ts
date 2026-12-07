@@ -203,13 +203,13 @@ export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[], sanitary
 
 type Sum = (x0: number, y0: number, x1: number, y1: number) => number;
 
-/** Summed-area table of a w × h raster of 0/1 (`at(x, y)`); the sum covers [x0, x1) × [y0, y1), clamped to the raster. */
-function summed(w: number, h: number, at: (x: number, y: number) => number): Sum {
+/** Summed-area table of a w × h raster of 0/1 (`v[y * w + x]`); the sum covers [x0, x1) × [y0, y1), clamped to the raster. */
+function summed(w: number, h: number, v: Uint8Array): Sum {
   const I = new Int32Array((w + 1) * (h + 1));
   for (let y = 0; y < h; y++) {
     let row = 0;
     for (let x = 0; x < w; x++) {
-      row += at(x, y);
+      row += v[y * w + x];
       I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row;
     }
   }
@@ -240,7 +240,7 @@ export function placeStamps(
   hobs: Pt[],
 ): Stamp[] {
   const { W, lab, regions } = map;
-  const inkSum = summed(W, map.H, (x, y) => ink[y * W + x]);
+  const inkSum = summed(W, map.H, ink);
   const out = stamps.map((s): Stamp => ({ ...s }));
   const stamped = new Set(out.map((s) => s.region));
   const hall = regions
@@ -284,9 +284,16 @@ export function placeStamps(
     const [tx, ty] = targetOf(s, id);
     // pixels of the region's box (and EDGE_GAP around it) that are not this region
     const ox = box[0] - EDGE_GAP, oy = box[1] - EDGE_GAP;
-    const notRoom = summed(box[2] - box[0] + 1 + 2 * EDGE_GAP, box[3] - box[1] + 1 + 2 * EDGE_GAP, (x, y) =>
-      regionAt(map, [ox + x, oy + y]) === id ? 0 : 1,
-    );
+    const bw = box[2] - box[0] + 1 + 2 * EDGE_GAP, bh = box[3] - box[1] + 1 + 2 * EDGE_GAP;
+    const other = new Uint8Array(bw * bh);
+    for (let y = 0; y < bh; y++) {
+      const Y = oy + y;
+      for (let x = 0; x < bw; x++) {
+        const X = ox + x;
+        other[y * bw + x] = X < 0 || Y < 0 || X >= W || Y >= map.H || lab[Y * W + X] !== id ? 1 : 0;
+      }
+    }
+    const notRoom = summed(bw, bh, other);
     let best: { x: number; y: number; score: number } | null = null;
     for (let y = box[1] + SEARCH_INSET; y + th < box[3] - SEARCH_INSET; y += SEARCH_STEP)
       for (let x = box[0] + SEARCH_INSET; x + tw < box[2] - SEARCH_INSET; x += SEARCH_STEP) {
