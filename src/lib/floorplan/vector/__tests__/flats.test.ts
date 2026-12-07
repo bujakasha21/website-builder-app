@@ -90,23 +90,54 @@ describe("flatsOf", () => {
   });
 });
 
-describe("flatsOf contact rule", () => {
+describe("flatsOf access rule", () => {
   const mPerPt = M_PER_PT_50;
-  // flat A: room 1 left of the unstamped room 2 (full wall, 200 px = 3.5 m); flat B: room 3 right of room 2, offset in y
-  const build = (bTop: number) =>
-    mapOf(600, 500, [
-      { box: [10, 10, 100, 210], m2: 15 },
-      { box: [105, 10, 199, 210], m2: 10 },
-      { box: [204, bTop, 300, bTop + 200], m2: 15 },
-    ]);
+  type R = { box: Box; m2: number };
+  /** Rooms in a solid wall field (-1); a door `[x0,y0,x1,y1,room]` grows `room` into the wall between two rooms. */
+  function walled(rooms: R[], doors: [number, number, number, number, number][] = []): RoomMap {
+    const W = 600, H = 500;
+    const lab = new Int32Array(W * H).fill(-1);
+    const regions: Region[] = [{ id: 0, m2: 0, box: [0, 0, W - 1, H - 1], c: [0, 0], poly: [] }];
+    rooms.forEach(({ box: [x0, y0, x1, y1], m2 }, k) => {
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) lab[y * W + x] = k + 1;
+      regions.push({ id: k + 1, m2, box: [x0, y0, x1, y1], c: [(x0 + x1) / 2, (y0 + y1) / 2], poly: [] });
+    });
+    for (const [x0, y0, x1, y1, room] of doors) {
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) lab[y * W + x] = room;
+      const r = regions[room];
+      r.box = [Math.min(r.box[0], x0), Math.min(r.box[1], y0), Math.max(r.box[2], x1), Math.max(r.box[3], y1)];
+    }
+    return { W, H, lab, regions, inside: (id) => id >= 1 && id < regions.length };
+  }
+  const A: R = { box: [10, 10, 100, 210], m2: 15 };
+  const B: R = { box: [211, 10, 300, 210], m2: 15 }; // 10 px (0.18 m) walls
+  const U: R = { box: [111, 10, 200, 210], m2: 10 };
   const st = [stamp("Zimmer", "21.1", 15, 1), stamp("Zimmer", "22.1", 15, 3)];
-  it("joins the flat along a full wall when the other flat only grazes a corner", () => {
-    const r = flatsOf(st, build(200), [], mPerPt); // overlap with room 2: 10 px = 0.18 m
-    expect(r.regionFlat[2]).toBe("21");
+  const sx = (rooms: R[]) => rooms; // rooms: 1 = A, 2 = U, 3 = B
+
+  it("a room with a full party wall to A and a door only into B joins B", () => {
+    const r = flatsOf(st, walled(sx([A, U, B]), [[201, 100, 210, 140, 2]]), [], mPerPt);
+    expect(r.regionFlat[2]).toBe("22");
   });
-  it("shares a room that touches a second flat along a real stretch of wall", () => {
-    const r = flatsOf(st, build(60), [], mPerPt); // overlap 150 px = 2.6 m
+  it("a hall with doors into A and into B is shared", () => {
+    const r = flatsOf(st, walled(sx([A, U, B]), [[101, 100, 110, 140, 2], [201, 100, 210, 140, 2]]), [], mPerPt);
     expect(r.regionFlat[2]).toBe("shared");
+  });
+  it("a room that joined a flat counts as that flat for its neighbours", () => {
+    // U1 has a door to A; U2 (right of U1) has a door only to U1 -> both flat 21
+    const U2: R = { box: [211, 10, 300, 210], m2: 8 };
+    const r = flatsOf([stamp("Zimmer", "21.1", 15, 1)], walled([A, U, U2], [[201, 100, 210, 140, 2], [101, 100, 110, 140, 1]]), [], mPerPt);
+    expect([r.regionFlat[2], r.regionFlat[3]]).toEqual(["21", "21"]);
+  });
+  it("without doors, a dominant wall to A and a 1.2 m wall to B is shared", () => {
+    const B2: R = { box: [211, 150, 300, 350], m2: 15 }; // overlaps U along 61 px = 1.1 m
+    const r = flatsOf(st, walled(sx([A, U, B2])), [], mPerPt);
+    expect(r.regionFlat[2]).toBe("shared");
+  });
+  it("without doors, a full wall to A and only a corner graze of B joins A", () => {
+    const B3: R = { box: [211, 205, 300, 400], m2: 15 }; // overlap 6 px = 0.1 m
+    const r = flatsOf(st, walled(sx([A, U, B3])), [], mPerPt);
+    expect(r.regionFlat[2]).toBe("21");
   });
 });
 
