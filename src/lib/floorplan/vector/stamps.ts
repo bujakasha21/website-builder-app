@@ -1,0 +1,270 @@
+import type { CanvasFactory, Path2DCtor, RoomMap } from "./rooms";
+import type { Pt, VPath, VText } from "./types";
+
+/**
+ * A room stamp of the plan: name, number (`"21.5"`, flat 21) and printed area (m²).
+ * `x`, `y`: as read, the name's baseline start; after `placeStamps`, the top-left corner of the label box.
+ * `region`: the room it belongs to (`null` = none found); `inside`: it was printed inside that room.
+ */
+export type Stamp = { name: string; num: string | null; area: number | null; x: number; y: number; region: number | null; inside: boolean };
+
+const NAME = /^(Zimmer|Schlafzimmer|Kinderzimmer|Küche|Kochen|Essen|Wohnen|Wohnen \/ Essen|Wohnzimmer|Gang|Korridor|Entrée|Diele|Flur|Wc\/Du|WC|Du\/WC|Bad|Dusche|Reduit|Abstellraum|Balkon|Loggia|Terrasse|Sitzplatz|Büro|Arbeiten)$/i;
+const NUM = /^\d{1,2}\.\d{1,2}$/;
+const AREA = /^\d+([.,]\d+)?\s*m$/;
+/** Room numbers are printed at least this large (pt); smaller numbers are heights and dimensions. */
+const NUM_MIN_SIZE = 10;
+/** Number and area lie below the name, up to this far right of its start and below it (pt); a little left as well. */
+const NEAR_RIGHT = 80;
+const NEAR_BELOW = 40;
+const NEAR_LEFT = 10;
+
+const BATH = /wc|du|bad|dusche/i;
+const KITCHEN = /küche|kochen/i;
+const LIVING = /essen|wohnen|wohnzimmer/i;
+const HALL = /gang|korridor|entr|diele|flur/i;
+/** Bath stamps only go to rooms smaller than this (m²). */
+const BATH_MAX_M2 = 9;
+
+/** A hob ring is a closed curve this wide (m); a hob is at least `HOB_RINGS` rings this close to each other (m). */
+const HOB_RING_MIN_M = 0.12;
+const HOB_RING_MAX_M = 0.22;
+const HOB_CLUSTER_M = 0.45;
+const HOB_RINGS = 3;
+/** A curve whose ends are this close is closed (m). */
+const CLOSED_GAP_M = 0.01;
+
+/** The point under a stamp's name that tells which room it was printed in: right of its start, below its baseline (pt). */
+const ANCHOR: Pt = [10, 4];
+
+/** Label box: 6.6 pt per character of the name, at least 40, plus 6; 28 high (two lines). */
+const LABEL_CHAR_W = 6.6;
+const LABEL_MIN_W = 40;
+const LABEL_PAD = 6;
+const LABEL_H = 28;
+/** The box keeps this far from the region's edge (px). */
+const EDGE_GAP = 6;
+/** Search grid: start this far inside the region's box, step (px). */
+const SEARCH_INSET = 4;
+const SEARCH_STEP = 3;
+/** Ink is counted this far around the box, each ink pixel weighs as much as this many px of distance to the target. */
+const INK_MARGIN = 4;
+const INK_WEIGHT = 40;
+/** Labels of one plan keep this far apart (px). */
+const LABEL_GAP_X = 8;
+const LABEL_GAP_Y = 6;
+/** From the point a label should sit around to its box's top-left (pt). */
+const AROUND: Pt = [20, 14];
+/** A kitchen label sits below and a little left of the hob (pt). */
+const BELOW_HOB: Pt = [-10, 30];
+/** Step when looking for the hall stamp's point nearest the entrance (px). */
+const HALL_STEP = 4;
+/** Strokes of the ink raster (px). */
+const INK_STROKE = 3;
+
+const flatOf = (s: Stamp): string | null => (s.num ? s.num.split(".")[0] : null);
+
+function regionAt(map: RoomMap, [x, y]: Pt): number {
+  const X = Math.round(x), Y = Math.round(y);
+  return X < 0 || Y < 0 || X >= map.W || Y >= map.H ? -1 : map.lab[Y * map.W + X];
+}
+
+/** Room stamps from the plan's text: a room name with its number and printed area below it. */
+export function readStamps(texts: VText[]): Stamp[] {
+  const out: Stamp[] = [];
+  for (const t of texts) {
+    const name = t.str.trim();
+    if (!NAME.test(name)) continue;
+    const near = texts.filter(
+      (u) => u !== t && u.x > t.x - NEAR_LEFT && u.x < t.x + NEAR_RIGHT && u.y > t.y && u.y < t.y + NEAR_BELOW,
+    );
+    const nearest = (ok: (u: VText) => boolean): string | null => {
+      const hits = near.filter(ok).sort((a, b) => Math.hypot(a.x - t.x, a.y - t.y) - Math.hypot(b.x - t.x, b.y - t.y));
+      return hits.length ? hits[0].str.trim() : null;
+    };
+    const num = nearest((u) => NUM.test(u.str.trim()) && u.size >= NUM_MIN_SIZE);
+    const area = nearest((u) => AREA.test(u.str.trim()));
+    out.push({ name, num, area: area === null ? null : parseFloat(area.replace(",", ".")), x: t.x, y: t.y, region: null, inside: false });
+  }
+  return out;
+}
+
+/** Hobs: centres of at least three small closed curves (rings) lying close together. */
+export function hobsOf(fittings: VPath[], mPerPt: number): Pt[] {
+  const clusters: { x: number; y: number; n: number }[] = [];
+  for (const p of fittings) {
+    if (!p.curve || p.pts.length < 4) continue;
+    const a = p.pts[0], b = p.pts[p.pts.length - 1];
+    if (!/z\s*$/i.test(p.d) && Math.hypot(a[0] - b[0], a[1] - b[1]) * mPerPt > CLOSED_GAP_M) continue;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of p.pts) {
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    const w = (x1 - x0) * mPerPt;
+    if (w < HOB_RING_MIN_M || w > HOB_RING_MAX_M) continue;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const c = clusters.find((c) => Math.hypot(c.x - cx, c.y - cy) * mPerPt < HOB_CLUSTER_M);
+    if (!c) {
+      clusters.push({ x: cx, y: cy, n: 1 });
+      continue;
+    }
+    c.n++;
+    c.x += (cx - c.x) / c.n;
+    c.y += (cy - c.y) / c.n;
+  }
+  return clusters.filter((c) => c.n >= HOB_RINGS).map((c): Pt => [c.x, c.y]);
+}
+
+/**
+ * The room of each stamp. A stamp printed in a room is that room's. Stamps printed outside the plan
+ * (the architect's row for open-plan zones) go – baths first, then kitchens, then the rest, each in reading
+ * order – to the nearest room (by its centre) without a stamp printed in it that is: for a bath, smaller than
+ * 9 m² with no bath stamp yet and no hob; for a kitchen, one with a hob; for any other, one already holding a
+ * non-bath stamp of the same flat. No such room → `region: null`.
+ */
+export function assignStamps(stamps: Stamp[], map: RoomMap, hobs: Pt[]): Stamp[] {
+  const out = stamps.map((s): Stamp => ({ ...s, region: null, inside: false }));
+  for (const s of out) {
+    const id = regionAt(map, [s.x + ANCHOR[0], s.y + ANCHOR[1]]);
+    if (map.inside(id)) {
+      s.region = id;
+      s.inside = true;
+    }
+  }
+  const printedIn = new Set(out.filter((s) => s.inside).map((s) => s.region));
+  const hobRooms = new Set(hobs.map((h) => regionAt(map, h)).filter((id) => map.inside(id)));
+  const rooms = map.regions.filter((g) => map.inside(g.id) && !printedIn.has(g.id));
+  const held = (id: number) => out.filter((t) => t.region === id);
+  const order = (s: Stamp) => (BATH.test(s.name) ? 0 : KITCHEN.test(s.name) ? 1 : 2);
+
+  for (const s of out.filter((s) => !s.inside).sort((a, b) => order(a) - order(b))) {
+    const fits = BATH.test(s.name)
+      ? (id: number, m2: number) => m2 < BATH_MAX_M2 && !hobRooms.has(id) && !held(id).some((t) => BATH.test(t.name))
+      : KITCHEN.test(s.name)
+        ? (id: number) => hobRooms.has(id)
+        : (id: number) => held(id).some((t) => !BATH.test(t.name) && flatOf(t) === flatOf(s));
+    let best: number | null = null, bestD = Infinity;
+    for (const g of rooms) {
+      if (!fits(g.id, g.m2)) continue;
+      const d = Math.hypot(s.x - g.c[0], s.y - g.c[1]);
+      if (d < bestD) [best, bestD] = [g.id, d];
+    }
+    s.region = best;
+  }
+  return out;
+}
+
+type Sum = (x0: number, y0: number, x1: number, y1: number) => number;
+
+/** Summed-area table of a w × h raster of 0/1 (`at(x, y)`); the sum covers [x0, x1) × [y0, y1), clamped to the raster. */
+function summed(w: number, h: number, at: (x: number, y: number) => number): Sum {
+  const I = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += at(x, y);
+      I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row;
+    }
+  }
+  const cx = (v: number) => Math.min(w, Math.max(0, v)), cy = (v: number) => Math.min(h, Math.max(0, v));
+  return (x0, y0, x1, y1) => {
+    [x0, x1, y0, y1] = [cx(x0), cx(x1), cy(y0), cy(y1)];
+    if (x1 <= x0 || y1 <= y0) return 0;
+    return I[y1 * (w + 1) + x1] - I[y0 * (w + 1) + x1] - I[y1 * (w + 1) + x0] + I[y0 * (w + 1) + x0];
+  };
+}
+
+/** Width of a stamp's label box (pt), an integer. */
+const labelWidth = (s: Stamp): number => Math.round(Math.max(s.name.length * LABEL_CHAR_W, LABEL_MIN_W) + LABEL_PAD);
+
+/**
+ * Moves each assigned stamp's label onto a free spot of its room: a box clear of the room's edge by 6 px and of
+ * other labels, with as little ink (`inkOf`) under it as possible, near its target. Stamps printed in their room
+ * aim at where they were (and are placed first); outside ones aim at the hob (kitchen), the furniture's centre
+ * (Essen / Wohnen), the room's point nearest the largest room without a stamp – the entrance from the stair hall
+ * (Gang, Korridor, Entrée, Diele) – or the room's centre. Unassigned stamps are returned unchanged.
+ */
+export function placeStamps(
+  stamps: Stamp[],
+  map: RoomMap,
+  ink: Uint8Array,
+  furnitureCentre: (region: number) => Pt | null,
+  hobs: Pt[],
+): Stamp[] {
+  const { W, lab, regions } = map;
+  const inkSum = summed(W, map.H, (x, y) => ink[y * W + x]);
+  const out = stamps.map((s): Stamp => ({ ...s }));
+  const stamped = new Set(out.map((s) => s.region));
+  const hall = regions
+    .filter((g) => map.inside(g.id) && !stamped.has(g.id))
+    .sort((a, b) => b.m2 - a.m2)[0];
+
+  const around = (p: Pt): Pt => [p[0] - AROUND[0], p[1] - AROUND[1]];
+  const targetOf = (s: Stamp, id: number): Pt => {
+    const g = regions[id];
+    if (s.inside) return [s.x, s.y];
+    if (KITCHEN.test(s.name)) {
+      const h = hobs.find((h) => regionAt(map, h) === id);
+      if (h) return [h[0] + BELOW_HOB[0], h[1] + BELOW_HOB[1]];
+    } else if (LIVING.test(s.name)) return around(furnitureCentre(id) ?? g.c);
+    else if (HALL.test(s.name) && hall) {
+      let best: Pt = g.c, bestD = Infinity;
+      for (let y = g.box[1]; y <= g.box[3]; y += HALL_STEP)
+        for (let x = g.box[0]; x <= g.box[2]; x += HALL_STEP) {
+          if (lab[y * W + x] !== id) continue;
+          const d = Math.hypot(x - hall.c[0], y - hall.c[1]);
+          if (d < bestD) [best, bestD] = [[x, y], d];
+        }
+      return around(best);
+    }
+    return around(g.c);
+  };
+
+  const placed: [number, number, number, number][] = [];
+  const free = (x: number, y: number, tw: number) =>
+    !placed.some((p) => x < p[2] + LABEL_GAP_X && x + tw > p[0] - LABEL_GAP_X && y < p[3] + LABEL_GAP_Y && y + LABEL_H > p[1] - LABEL_GAP_Y);
+  const todo = out.filter((s) => s.region !== null).sort((a, b) => Number(b.inside) - Number(a.inside));
+  for (const s of todo) {
+    const id = s.region!, box = regions[id].box;
+    const tw = labelWidth(s), th = LABEL_H;
+    const [tx, ty] = targetOf(s, id);
+    // pixels of the region's box (and EDGE_GAP around it) that are not this region
+    const ox = box[0] - EDGE_GAP, oy = box[1] - EDGE_GAP;
+    const notRoom = summed(box[2] - box[0] + 1 + 2 * EDGE_GAP, box[3] - box[1] + 1 + 2 * EDGE_GAP, (x, y) =>
+      regionAt(map, [ox + x, oy + y]) === id ? 0 : 1,
+    );
+    let best: { x: number; y: number; score: number } | null = null;
+    for (let y = box[1] + SEARCH_INSET; y + th < box[3] - SEARCH_INSET; y += SEARCH_STEP)
+      for (let x = box[0] + SEARCH_INSET; x + tw < box[2] - SEARCH_INSET; x += SEARCH_STEP) {
+        if (notRoom(x - EDGE_GAP - ox, y - EDGE_GAP - oy, x + tw + EDGE_GAP - ox, y + th + EDGE_GAP - oy) > 0) continue;
+        if (!free(x, y, tw)) continue;
+        const score =
+          inkSum(x - INK_MARGIN, y - INK_MARGIN, x + tw + INK_MARGIN, y + th + INK_MARGIN) * INK_WEIGHT + Math.hypot(x - tx, y - ty);
+        if (!best || score < best.score) best = { x, y, score };
+      }
+    // no free spot: stay where printed (inside) or at the target
+    const [x, y] = best ? [best.x, best.y] : s.inside ? [Math.round(s.x), Math.round(s.y)] : [Math.round(tx), Math.round(ty)];
+    s.x = x;
+    s.y = y;
+    placed.push([x, y, x + tw, y + th]);
+  }
+  return out;
+}
+
+/** 1 where the given paths (fittings, furniture, openings) are drawn with 3 px strokes, 0 elsewhere; W × H rounded up. */
+export function inkOf(paths: VPath[], W: number, H: number, cv: CanvasFactory, P: Path2DCtor): Uint8Array {
+  W = Math.ceil(W);
+  H = Math.ceil(H);
+  const ctx = cv(W, H).getContext("2d");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = INK_STROKE;
+  for (const p of paths) ctx.stroke(new P(p.d));
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const ink = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) ink[i] = px[i * 4] < 128 ? 1 : 0;
+  return ink;
+}
