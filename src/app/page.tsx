@@ -14,7 +14,7 @@ import { TEMPLATES } from "@/lib/templates";
 
 const TOOLS = [
   { href: "/new", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M3 9h18M7 6.5h.01M10 6.5h.01" /></svg>, title: "Website", text: "A project site for a whole building: unit list, isometry, viewings and contact form.", cta: "Start the wizard" },
-  { href: "/studio", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3 20V8l9-5 9 5v12H3Z" /><path d="M3 13h7v7M14 20v-5h7" /></svg>, title: "Floor plan 2D / 3D", text: "Upload an architect’s PDF and get a clean vector plan and a 3D model to download.", cta: "Open floor plans" },
+  { href: "/studio", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M3 20V8l9-5 9 5v12H3Z" /><path d="M3 13h7v7M14 20v-5h7" /></svg>, title: "Floor plan 2D / 3D", text: "Upload an architect’s plan and get brochure-ready 2D and 3D pictures, furnished or empty.", cta: "Open floor plans" },
   { href: "/brochures", icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M6 3h9l4 4v14H6V3Z" /><path d="M14 3v5h5M9 13h7M9 17h5" /></svg>, title: "Brochure (PDF)", text: "A print-ready letting brochure from the data of a website: facts, units, plans, contact.", cta: "Make a brochure" },
 ];
 
