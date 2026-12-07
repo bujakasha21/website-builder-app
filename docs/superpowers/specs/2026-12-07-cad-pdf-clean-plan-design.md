@@ -42,7 +42,7 @@ Most of these PDFs are exported from CAD (Archicad here) and are vectors, not pi
 2. On a server route (Node). Same code, but the plan travels to the server; no gain, more to run on Vercel.
 3. A separate tool for designers outside the app. Quick, but the client never sees it in the product.
 
-## How it works (proven in the spike on `250904 403 Ausführung Grundrisse 1.OG_50.pdf`)
+## How it works (proven in the spike on the Archicad 1:50 sample (1st floor, 3 flats))
 
 1. **Is it a vector CAD plan?** First page, read as vectors: at least ~20 wall cuts are found (rule in step 3, which works with or without layers) and the text layer has room stamps. If not → no clean plan, today's path unchanged, and the Plan view says "This PDF is a picture or has no CAD walls; the clean plan works with CAD exports (Archicad …)". *(builder's call)*
 2. **Read everything with its layer.** Walk pdf.js's operator list keeping the transform, colours, line width, alpha and the optional-content layer (OCG) of each path; read the text with its position and size. Coordinates in page points (y down). The scale is read from the plan's "1:50" / "1:100" text, else taken from printed m²; at 1:50, 1 pt = 17.64 mm in reality. All thresholds are defined in metres and converted with the scale. *(builder's call)*

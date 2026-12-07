@@ -47,7 +47,7 @@
   - `type VectorPage = { W: number; H: number; paths: VPath[]; texts: VText[]; layers: string[] }`
   - `extractPage(data: Uint8Array, pdfjs: typeof import("pdfjs-dist")): Promise<VectorPage>` – page 1, page points, y down.
 
-- [ ] **Step 1:** Put the sample at `test-fixtures/archicad-1og.pdf` (copy of `~/Downloads/250904 403 Ausführung Grundrisse 1.OG_50.pdf`), add `/test-fixtures/` to `.gitignore`.
+- [ ] **Step 1:** Put the sample at `test-fixtures/archicad-1og.pdf` (a copy of the Archicad 1:50 sample (1st floor, 3 flats)), add `/test-fixtures/` to `.gitignore`.
 - [ ] **Step 2: Failing test** `extract.test.ts` (use `describe.skipIf(!existsSync(FIX))`, pdfjs from `pdfjs-dist/legacy/build/pdf.mjs`):
   - `layers` contains `"010 Aussenwände"`, `"015 Innenwände"`, `"800 Plankopf"` (15 layers in all);
   - `paths.length` between 17000 and 18500; every `pts` finite; `W ≈ 2664.6`, `H ≈ 1190.6` (±1);
