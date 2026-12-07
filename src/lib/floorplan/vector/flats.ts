@@ -80,11 +80,16 @@ function contactsOf(map: RoomMap, id: number, probe: number, mPerPt: number): Ma
   return out;
 }
 
+/** Door link: opening contact above GRAZE_M_OPEN between rooms `u` and `v`, measured from either side. */
+const doorLink = (contacts: Map<number, Map<number, Contact>>, u: number, v: number): boolean =>
+  (contacts.get(u)?.get(v)?.open ?? 0) > GRAZE_M_OPEN || (contacts.get(v)?.get(u)?.open ?? 0) > GRAZE_M_OPEN;
+
 /**
  * Decides unstamped rooms `ids` from their contacts (`pick` = metres of opening or wall contact, above `min` counts),
- * independent of their order. A room reaching two or more flats is shared at once (reach only grows); one that reaches
- * a single flat joins it only when no room it touches is still undecided. When a round makes no progress, each group of
- * linked undecided rooms joins the flat they all reach if that is a single one, and is shared if it reaches several.
+ * independent of their order. A room reaching two or more flats is shared at once (reach only grows), and so is a room
+ * that reaches no flat but has a door into a room already shared (a lift or Waschküche off the stair hall). One that
+ * reaches a single flat joins it only when no room it touches is still undecided. When a round makes no progress, each
+ * group of linked undecided rooms joins the flat they all reach if that is a single one, and is shared if it reaches several.
  * Returns the rooms that reach no flat at all (and touch only such rooms).
  */
 function decide(
@@ -110,7 +115,8 @@ function decide(
     const round: [number, string | "shared"][] = [];
     for (const u of undecided) {
       const f = reach(u);
-      if (f.size >= 2) round.push([u, "shared"]);
+      const offShared = f.size === 0 && [...contacts.keys()].some((v) => regionFlat[v] === "shared" && doorLink(contacts, u, v));
+      if (f.size >= 2 || offShared) round.push([u, "shared"]);
       else if (f.size === 1 && ![...undecided].some((v) => v !== u && link(u, v))) round.push([u, [...f][0]]);
     }
     if (round.length) {
@@ -147,8 +153,9 @@ function decide(
  * Groups stamps into flats by number prefix. Stamps without a number or outdoor ones never define a flat, nor count
  * for its rooms or m². An unstamped room (the stair hall, or e.g. the Entrée of flat 22) is decided by access: if its
  * openings (doors, rays that cross no wall cut) lead into exactly one flat it joins it, if into two or more it is
- * shared – see `decide` for the order-free details. A room with no door to any flat falls back to wall contact
- * (rays through at most 0.64 m of wall): one flat above GRAZE_M joins, anything else is shared.
+ * shared – see `decide` for the order-free details; a room whose only doors lead to the shared hall is shared too.
+ * Only a room with no door to any inside room falls back to wall contact (rays through at most 0.64 m of wall): one
+ * flat above GRAZE_M joins, anything else is shared. Doors to the outside (region 0, windows) do not count.
  */
 export function flatsOf(
   stamps: Stamp[], map: RoomMap, hobs: Pt[], mPerPt: number,
@@ -166,7 +173,11 @@ export function flatsOf(
   const pending = map.regions.filter((r) => map.inside(r.id) && !assigned.has(r.id) && !outdoorRegions.has(r.id)).map((r) => r.id);
   const contacts = new Map(pending.map((id) => [id, contactsOf(map, id, probe, mPerPt)]));
 
-  const noDoor = decide(pending, contacts, assigned, regionFlat, (k) => k.open, GRAZE_M_OPEN);
+  const undecided = decide(pending, contacts, assigned, regionFlat, (k) => k.open, GRAZE_M_OPEN);
+  // a room left with a door to another inside room is not decided by its walls
+  const hasDoor = (u: number) => [...contacts.get(u)!.keys(), ...contacts.keys()].some((v) => v !== u && map.inside(v) && doorLink(contacts, u, v));
+  const noDoor = undecided.filter((u) => !hasDoor(u));
+  for (const id of undecided) if (hasDoor(id)) regionFlat[id] = "shared";
   for (const id of decide(noDoor, contacts, assigned, regionFlat, (k) => k.wall, GRAZE_M)) regionFlat[id] = "shared";
 
   const hobRegions = new Set<number>();

@@ -161,6 +161,21 @@ describe("flatsOf access rule", () => {
     const mirror = flatsOf([stamp("Zimmer", "21.1", 10, 3)], walled([col(10), col(111), col(212)], [[101, 100, 110, 140, 1], [202, 100, 211, 140, 2]]), [], mPerPt);
     expect([mirror.regionFlat[1], mirror.regionFlat[2]]).toEqual(["21", "21"]);
   });
+  it("a lift whose only door opens into the shared hall stays shared, though its walls touch only A", () => {
+    // A | hall X | B on top; below: A2 (flat 21) | lift L (door up into X); L's walls touch only A2
+    const a2: R = { box: [10, 221, 100, 290], m2: 6 }, lift: R = { box: [111, 221, 200, 280], m2: 3.2 };
+    const r1 = flatsOf(
+      [stamp("Zimmer", "21.1", 15, 1), stamp("Zimmer", "22.1", 15, 3), stamp("Zimmer", "21.2", 6, 5)],
+      walled([A, U, B, lift, a2], [[101, 100, 110, 140, 2], [201, 100, 210, 140, 2], [140, 211, 170, 220, 4]]), [], mPerPt,
+    );
+    expect([r1.regionFlat[2], r1.regionFlat[4]]).toEqual(["shared", "shared"]);
+    // mirrored ids: A2 = 1, lift = 2, B = 3, hall = 4, A = 5
+    const r2 = flatsOf(
+      [stamp("Zimmer", "21.1", 15, 5), stamp("Zimmer", "22.1", 15, 3), stamp("Zimmer", "21.2", 6, 1)],
+      walled([a2, lift, B, U, A], [[101, 100, 110, 140, 4], [201, 100, 210, 140, 4], [140, 211, 170, 220, 2]]), [], mPerPt,
+    );
+    expect([r2.regionFlat[4], r2.regionFlat[2]]).toEqual(["shared", "shared"]);
+  });
   it("without doors, a dominant wall to A and a 1.2 m wall to B is shared", () => {
     const B2: R = { box: [211, 150, 300, 350], m2: 15 }; // overlaps U along 61 px = 1.1 m
     const r = flatsOf(st, walled(sx([A, U, B2])), [], mPerPt);
