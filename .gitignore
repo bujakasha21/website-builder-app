@@ -40,3 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 /.data/
+
+# client sample PDFs (never commit)
+/test-fixtures/
